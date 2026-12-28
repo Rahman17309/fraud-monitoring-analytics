@@ -1,0 +1,6 @@
+data/raw/
+data/truth/
+data/clean/*.parquet
+__pycache__/
+.ipynb_checkpoints/
+*.pyc
