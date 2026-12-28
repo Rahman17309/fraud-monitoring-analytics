@@ -282,6 +282,8 @@ NOTEBOOKS = {"01_data_quality": NB01}
 def build(cells):
     nb = nbf.v4.new_notebook()
     nb.cells = [nbf.v4.new_markdown_cell(s) if k == "md" else nbf.v4.new_code_cell(s) for k, s in cells]
+    for i, c in enumerate(nb.cells):
+        c["id"] = f"cell-{i:02d}"      # fixed ids: a rebuild with the same outputs is byte-identical
     nb.metadata["kernelspec"] = {"name": "python3", "display_name": "Python 3", "language": "python"}
     return nb
 
