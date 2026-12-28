@@ -1,0 +1,71 @@
+{
+  "passed": 13,
+  "total": 13,
+  "checks": [
+    {
+      "check": "txn_id unique",
+      "passed": true,
+      "detail": "587,793 rows"
+    },
+    {
+      "check": "every day and channel ties to the finance ledger",
+      "passed": true,
+      "detail": "840 of 840 day-channels within Rs 1.00 and exact on count"
+    },
+    {
+      "check": "no QA account in the clean table",
+      "passed": true,
+      "detail": "payer and payee"
+    },
+    {
+      "check": "no placeholder device ids",
+      "passed": true,
+      "detail": "null instead"
+    },
+    {
+      "check": "every event inside the period",
+      "passed": true,
+      "detail": "2026-06-01 to 2026-12-27"
+    },
+    {
+      "check": "every reversal undoes one successful merchant payment, for no more than it",
+      "passed": true,
+      "detail": "1,822 reversals"
+    },
+    {
+      "check": "every label is reported after its transaction",
+      "passed": true,
+      "detail": "2,045 labels"
+    },
+    {
+      "check": "every report is visible at the snapshot",
+      "passed": true,
+      "detail": "nothing from the future"
+    },
+    {
+      "check": "every alert points to a transaction",
+      "passed": true,
+      "detail": "8,428 alerts"
+    },
+    {
+      "check": "every payer and account payee exists in accounts",
+      "passed": true,
+      "detail": "no orphan accounts"
+    },
+    {
+      "check": "every merchant payment has a known merchant with a standard category",
+      "passed": true,
+      "detail": "10 categories"
+    },
+    {
+      "check": "phone numbers unique among customer accounts",
+      "passed": true,
+      "detail": "QA accounts share 1 number"
+    },
+    {
+      "check": "no transaction after its account was frozen",
+      "passed": true,
+      "detail": "freezes hold"
+    }
+  ]
+}

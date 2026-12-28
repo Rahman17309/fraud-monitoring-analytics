@@ -1,0 +1,23 @@
+rule_id,table,rule,rows,action
+A1,accounts,"phone written four ways (+91, 0-prefix, 91-xxxxx-xxxxx, bare): normalised to 10 digits",13660,fixed
+A2,accounts,phone not a valid 10-digit mobile number after normalising,60,set null
+A3,accounts,KYC level in lower case,1543,fixed
+A4,accounts,internal QA accounts (KYC level INTERNAL) flagged,25,flagged
+M1,merchants,"category spelling standardised (AND / & / slash, capitals)",199,fixed
+T1,transactions,switch retry re-sent a row with the same txn_id (kept the first one ingested),5940,dropped
+T2,transactions,"event time in UTC ('Z', switch feed before 5 Oct): converted to IST",282821,fixed
+T3,transactions,UTC rows whose IST date differs from the date written,5396,re-dated
+T4,transactions,"status codes from two systems ('00', 'S', 'Success', 'ZM', 'U16' ...) mapped to SUCCESS / FAILED with a reason",500224,mapped
+T5,transactions,payer or payee is an internal QA account,9000,quarantined
+T6,transactions,"amount written in paise (UPI_SWITCH P2M: 9 days, 2026-09-14 to 2026-09-22): divided by 100",13841,fixed
+T7,transactions,"placeholder device id (all-zero UUID, 'unknown' or blank from an old app build)",40327,set null
+T8,transactions,  ... accounts affected,2122,info
+T9,transactions,reversal rows moved to their own table and linked to the payment they undo,1822,moved
+T10,transactions,event time outside 1 Jun to 27 Dec 2026,0,quarantined
+L1,login_events,same event delivered twice,66,dropped
+L2,login_events,event time in UTC: converted to IST,6641,fixed
+F1,fraud_reports,report quotes a transaction reference that does not exist (typo),18,quarantined
+F2,fraud_reports,"second report of the same transaction (complaint and bank notification): one label kept, first report date",414,merged
+F3,fraud_reports,dispute rejected on investigation: labelled not fraud,261,labelled
+F4,fraud_reports,still under investigation at the snapshot: label unknown,59,labelled
+R1,rule_alerts,"alert raised on an internal QA account's transaction (kept, flagged: they used review capacity)",1081,flagged
