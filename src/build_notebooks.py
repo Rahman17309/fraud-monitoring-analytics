@@ -276,7 +276,376 @@ print(al_t["typology"].value_counts().to_string())"""),
 The full design, with the split dates, the metrics and what each step may see, is in `docs/monitoring_plan.md`."""),
 ]
 
-NOTEBOOKS = {"01_data_quality": NB01}
+NB02 = [
+    ("md", """\
+# 02 · Exploratory analysis: what does fraud look like before anyone reports it?
+
+**Question:** which observable signals separate the payments victims later report from ordinary payments, and which accounts
+receive that money? Every signal here must be computable at the moment of payment, from data the fraud team already has.
+
+**Scope, fixed by `docs/monitoring_plan.md`:** outgoing payments (P2P, P2M, bank withdrawals) made in the **train window, 1 Jun to
+9 Sep**, with labels **as they were known on 30 Sep**. October onwards is not looked at, so the validation and test months stay
+unseen. The answer key is used only in section 8, and the cell says so."""),
+    ("code", SETUP + '''\
+from scipy import stats
+TRAIN_START, TRAIN_END, LABEL_ASOF = "2026-06-01", "2026-09-10", "2026-09-30"
+N_DAYS = (pd.Timestamp(TRAIN_END) - pd.Timestamp(TRAIN_START)).days
+
+def wilson(k, n, z=1.96):
+    """95% Wilson interval for a proportion (stable when k is small)."""
+    if n == 0:
+        return (np.nan, np.nan)
+    p = k / n; d = 1 + z * z / n
+    c = (p + z * z / (2 * n)) / d; h = z * np.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / d
+    return (c - h, c + h)
+'''),
+    ("md", """\
+## 1. The analysis table: one row per payment, signals as of that moment
+
+Built in DuckDB SQL. Each signal looks only backwards from the payment's own timestamp: window frames end at the current row (or
+just before it), and the login and wrong-PIN lookups use `ts < payment.ts`. Labels count only if first reported before 30 Sep."""),
+    ("code", """\
+con.execute(f\"\"\"
+CREATE OR REPLACE TABLE pay AS
+WITH lab AS (                       -- labels as the team knew them on 30 Sep
+    SELECT txn_id, outcome FROM txn_labels WHERE first_reported_ts < TIMESTAMP '{LABEL_ASOF}'),
+ok AS (SELECT * FROM transactions WHERE status = 'SUCCESS'),
+pair AS (                           -- n-th payment from this payer to this payee (1 = first time since 1 Jun)
+    SELECT txn_id, row_number() OVER (PARTITION BY account_id, counterparty_id ORDER BY ts, txn_id) AS pair_n
+    FROM ok WHERE channel = 'P2P'),
+vel AS (                            -- payer's other outgoing payments in the hour / day before (current row excluded by -1)
+    SELECT txn_id,
+           count(*) OVER (PARTITION BY account_id ORDER BY ts RANGE BETWEEN INTERVAL 1 HOUR PRECEDING AND CURRENT ROW) - 1 AS out_1h,
+           count(*) OVER (PARTITION BY account_id ORDER BY ts RANGE BETWEEN INTERVAL 24 HOUR PRECEDING AND CURRENT ROW) - 1 AS out_24h
+    FROM ok WHERE channel IN ('P2P', 'P2M', 'BANK_WITHDRAWAL')),
+fanin AS (                          -- P2P payments the payee received in the 7 days before this one
+    SELECT txn_id, count(*) OVER (PARTITION BY counterparty_id ORDER BY ts
+                                  RANGE BETWEEN INTERVAL 7 DAY PRECEDING AND INTERVAL 1 MICROSECOND PRECEDING) AS payee_in_7d
+    FROM ok WHERE channel = 'P2P'),
+dev AS (SELECT account_id, device_id, min(ts) AS first_seen FROM transactions WHERE device_id IS NOT NULL GROUP BY ALL)
+SELECT t.txn_id, t.ts, t.account_id, t.counterparty_id, t.channel, t.amount,
+       coalesce(l.outcome = 'CONFIRMED', false) AS y,
+       coalesce(l.outcome = 'REJECTED', false)  AS rejected,
+       hour(t.ts) AS hr,
+       date_diff('second', pa.signup_ts, t.ts) / 86400.0 AS payer_age_d,
+       date_diff('second', pe.signup_ts, t.ts) / 86400.0 AS payee_age_d,
+       coalesce(pair.pair_n = 1, false) AS new_payee,
+       vel.out_1h, vel.out_24h, coalesce(fanin.payee_in_7d, 0) AS payee_in_7d,
+       EXISTS (SELECT 1 FROM login_events e WHERE e.account_id = t.account_id
+               AND e.ts < t.ts AND e.ts >= t.ts - INTERVAL 24 HOUR) AS security_24h,
+       EXISTS (SELECT 1 FROM transactions w WHERE w.account_id = t.account_id AND w.fail_reason = 'WRONG_PIN'
+               AND w.ts < t.ts AND w.ts >= t.ts - INTERVAL 1 HOUR) AS wrong_pin_1h,
+       coalesce(date_diff('second', dev.first_seen, t.ts) < 86400, false) AS new_device_24h
+FROM ok t
+JOIN accounts pa ON pa.account_id = t.account_id
+LEFT JOIN accounts pe ON pe.account_id = t.counterparty_id
+LEFT JOIN lab l USING (txn_id)
+LEFT JOIN pair USING (txn_id) LEFT JOIN vel USING (txn_id) LEFT JOIN fanin USING (txn_id)
+LEFT JOIN dev ON dev.account_id = t.account_id AND dev.device_id = t.device_id
+WHERE t.channel IN ('P2P', 'P2M', 'BANK_WITHDRAWAL') AND t.ts >= '{TRAIN_START}' AND t.ts < '{TRAIN_END}'
+\"\"\")
+pay = sql("SELECT * FROM pay ORDER BY ts, txn_id")
+base = pay["y"].mean()
+print(f"outgoing payments in the train window: {len(pay):,} over {N_DAYS} days ({len(pay) / N_DAYS:,.0f} a day)")
+print(f"labelled confirmed fraud by 30 Sep: {pay['y'].sum():,} payments ({base:.2%}), Rs {pay.loc[pay['y'], 'amount'].sum() / 1e5:,.1f} lakh "
+      f"({pay.loc[pay['y'], 'amount'].sum() / pay['amount'].sum():.2%} of the money)")
+print(f"rejected disputes (genuine payments a customer reported): {pay['rejected'].sum():,}")
+print(f"fraud payments a day: {pay['y'].sum() / N_DAYS:.1f}, against {CAPACITY} reviews a day")"""),
+    ("md", "## 2. Where fraud sits: channel"),
+    ("code", """\
+rows = []
+for ch, g in pay.groupby("channel"):
+    lo, hi = wilson(g["y"].sum(), len(g))
+    rows.append(dict(channel=ch, payments=len(g), fraud=int(g["y"].sum()), rate_pct=100 * g["y"].mean(), ci95=f"{100 * lo:.2f}-{100 * hi:.2f}",
+                     fraud_lakh=g.loc[g["y"], "amount"].sum() / 1e5, share_of_fraud_money=g.loc[g["y"], "amount"].sum() / pay.loc[pay["y"], "amount"].sum()))
+print(pd.DataFrame(rows).round(3).to_string(index=False))"""),
+    ("md", """\
+Victims' payments are P2P transfers to a person, plus a few takeover purchases at merchants. **No withdrawal is ever labelled**,
+although mules move the money out through withdrawals within hours: the receiving side is invisible to the labels (section 7).
+From here on the payment-level analysis is mostly about P2P, where 92% of the labelled fraud money is."""),
+    ("md", "## 3. Amount"),
+    ("code", """\
+p2p = pay[pay["channel"] == "P2P"].copy()
+grp = {"confirmed fraud": p2p[p2p["y"]], "rejected dispute": p2p[p2p["rejected"]], "other": p2p[~p2p["y"] & ~p2p["rejected"]]}
+print(pd.DataFrame({k: g["amount"].quantile([0.1, 0.25, 0.5, 0.75, 0.9]).round(0) for k, g in grp.items()}).T.to_string())
+u = stats.mannwhitneyu(grp["confirmed fraud"]["amount"], grp["other"]["amount"], alternative="greater")
+auc_amt = u.statistic / (len(grp["confirmed fraud"]) * len(grp["other"]))
+print(f"\\nMann-Whitney U, fraud > other: p = {u.pvalue:.1e}; probability a random fraud payment is larger than a random other one = {auc_amt:.3f}")
+
+bands = [0, 1_000, 2_000, 5_000, 10_000, 25_000, 1e9]
+labels_ = ["<1k", "1-2k", "2-5k", "5-10k", "10-25k", "25k+"]
+p2p["band"] = pd.cut(p2p["amount"], bands, labels=labels_, right=False)
+amt = p2p.groupby("band", observed=True).agg(payments=("y", "size"), fraud=("y", "sum"), fraud_money=("amount", lambda s: s[p2p.loc[s.index, "y"]].sum()))
+amt["rate_pct"] = 100 * amt["fraud"] / amt["payments"]
+amt["share_of_fraud_money"] = amt["fraud_money"] / amt["fraud_money"].sum()
+amt["per_day"] = amt["payments"] / N_DAYS
+print(amt[["payments", "per_day", "fraud", "rate_pct", "share_of_fraud_money"]].round(3).to_string())"""),
+    ("code", """\
+fig, ax = plt.subplots(figsize=(10, 3.6))
+x = np.arange(len(amt))
+ax.bar(x, amt["rate_pct"], color=[GREY] * 3 + [RED] * 3, width=0.62)
+for i, r in enumerate(amt["rate_pct"]):
+    ax.text(i, r + 0.4, f"{r:.1f}%", ha="center", fontsize=9, color=INK)
+ax.set_xticks(x, [f"Rs {b}\\n{pdv:,.0f} a day\\n{sh:.0%} of fraud money" for b, pdv, sh in zip(amt.index, amt["per_day"], amt["share_of_fraud_money"])], fontsize=8.5)
+ax.set_ylim(0, amt["rate_pct"].max() * 1.18)
+ax.set_ylabel("labelled fraud, % of P2P payments")
+big = amt.loc[["5-10k", "10-25k", "25k+"]]
+ax.set_title(f"P2P payments of Rs 5,000+ are {big['per_day'].sum():.0f} a day and hold {big['share_of_fraud_money'].sum():.0%} of P2P fraud money")
+fig.savefig(IMG / "02_amount_bands.png"); plt.show()"""),
+    ("md", """\
+Amount alone is a strong first filter, but not a queue: the bands that hold most of the fraud money still contain far more payments
+a day than two analysts can read, and **rejected disputes** (genuine payments a customer called fraud) are ordinary in size."""),
+    ("md", """\
+## 4. Time of day, and two kinds of fraud
+
+The labels do not say whether a payment was a scam or a takeover. A takeover leaves a trace the scam does not: a SIM change,
+password reset or new-device login on the payer's account shortly before. Splitting labelled fraud by that trace:"""),
+    ("code", """\
+p2p_all = pay.copy()
+p2p_all["kind"] = np.where(~p2p_all["y"], "not labelled", np.where(p2p_all["security_24h"], "after a security event (takeover-like)", "no security event (scam-like)"))
+print(p2p_all[p2p_all["y"]].groupby("kind").agg(payments=("y", "size"), median_amount=("amount", "median"),
+      night_share=("hr", lambda h: (h < 5).mean()), p2m_share=("channel", lambda c: (c == "P2M").mean())).round(3).to_string())
+hourly = pay.groupby("hr").agg(payments=("y", "size"), fraud=("y", "sum"))
+hourly["per_1000"] = 1000 * hourly["fraud"] / hourly["payments"]
+k_by = p2p_all[p2p_all["y"]].groupby(["hr", "kind"]).size().unstack(fill_value=0)
+hourly = hourly.join(k_by)
+print()
+print(hourly.round(1).to_string())
+night = pay[pay["hr"] < 5]; day = pay[pay["hr"] >= 5]
+print(f"\\nmidnight to 5 am: {len(night) / len(pay):.1%} of payments, {night['y'].sum() / pay['y'].sum():.1%} of labelled fraud; "
+      f"rate {1000 * night['y'].mean():.1f} vs {1000 * day['y'].mean():.1f} per 1,000 the rest of the day")
+chi = stats.chi2_contingency([[night["y"].sum(), (~night["y"]).sum()], [day["y"].sum(), (~day["y"]).sum()]])
+print(f"chi-square test, night vs rest: p = {chi.pvalue:.1e}")"""),
+    ("code", """\
+fig, (a1, a2) = plt.subplots(1, 2, figsize=(11, 3.8), gridspec_kw={"width_ratios": [1.2, 1]})
+a1.plot(hourly.index, hourly["per_1000"], color=RED, lw=1.8, marker="o", ms=3)
+a1.set_xticks(range(0, 24, 3), [f"{h:02d}:00" for h in range(0, 24, 3)])
+a1.set_ylabel("labelled fraud per 1,000 payments"); a1.set_xlabel("hour of payment (IST)")
+pk = hourly["per_1000"].idxmax()
+a1.annotate(f"{hourly.loc[pk, 'per_1000']:.0f} per 1,000 at {pk:02d}:00", (pk, hourly.loc[pk, "per_1000"]), xytext=(25, -5), textcoords="offset points", fontsize=9, color=RED)
+a1.text(12, hourly["per_1000"].iloc[8:22].max() + 6, f"daytime: about {1000 * day['y'].mean():.0f} per 1,000", ha="center", fontsize=9, color=MUTED)
+a1.set_title("Fraud is rarest when most people pay")
+ato = "after a security event (takeover-like)"; scm = "no security event (scam-like)"
+a2.bar(hourly.index, hourly[scm], color=SLATE, width=0.8)
+a2.bar(hourly.index, hourly[ato], bottom=hourly[scm], color=RED, width=0.8)
+a2.text(1, hourly[scm].max() * 0.95, "after a SIM change, reset\\nor new-device login", color=RED, fontsize=9, va="top")
+a2.text(9, hourly[scm].max() * 1.05, "no security event", color=SLATE, fontsize=9)
+a2.set_xticks(range(0, 24, 6), [f"{h:02d}:00" for h in range(0, 24, 6)]); a2.set_ylabel("labelled fraud payments")
+a2.set_title("Two shapes: night takeovers, evening scams")
+fig.savefig(IMG / "02_hour_profile.png"); plt.show()"""),
+    ("md", """\
+Night is where the **rate** is highest, but most labelled fraud by **count** happens in the evening, when scam victims are talked into
+paying. A rule built on night hours (the legacy R02) can only ever reach the takeover share."""),
+    ("md", """\
+## 5. Who is being paid
+
+A mule account is opened shortly before it starts receiving money, and it receives from many strangers. Both are visible before
+any complaint: the payee's account age and the number of payments it received in the previous 7 days."""),
+    ("code", """\
+age_bins = [0, 7, 14, 30, 60, 120, 1e5]
+age_lab = ["<7d", "7-14d", "14-30d", "30-60d", "60-120d", "120d+"]
+p2p["payee_age"] = pd.cut(p2p["payee_age_d"], age_bins, labels=age_lab, right=False)
+pa_t = p2p.groupby("payee_age", observed=True).agg(payments=("y", "size"), fraud=("y", "sum"),
+       fraud_money=("amount", lambda s: s[p2p.loc[s.index, "y"]].sum()))
+pa_t["rate_pct"] = 100 * pa_t["fraud"] / pa_t["payments"]
+pa_t["ci95"] = [f"{100 * a:.1f}-{100 * b:.1f}" for a, b in (wilson(k, n) for k, n in zip(pa_t["fraud"], pa_t["payments"]))]
+pa_t["share_of_fraud_money"] = pa_t["fraud_money"] / pa_t["fraud_money"].sum()
+print(pa_t[["payments", "fraud", "rate_pct", "ci95", "share_of_fraud_money"]].round(3).to_string())
+print()
+fi_bins = [0, 1, 3, 5, 10, 1e5]; fi_lab = ["0", "1-2", "3-4", "5-9", "10+"]
+p2p["fanin"] = pd.cut(p2p["payee_in_7d"], fi_bins, labels=fi_lab, right=False)
+fi_t = p2p.groupby("fanin", observed=True).agg(payments=("y", "size"), fraud=("y", "sum"))
+fi_t["rate_pct"] = 100 * fi_t["fraud"] / fi_t["payments"]
+print("payments the payee received in the previous 7 days:")
+print(fi_t.round(2).to_string())
+young = p2p[p2p["payee_age_d"] < 60]
+print(f"\\npayee account under 60 days old: {len(young) / len(p2p):.1%} of P2P payments, {young['y'].sum() / p2p['y'].sum():.1%} of labelled P2P fraud, "
+      f"{young.loc[young['y'], 'amount'].sum() / p2p.loc[p2p['y'], 'amount'].sum():.1%} of its money")
+# 'first payment to this payee' depends on how much history exists before the payment
+mon = p2p[~p2p["y"]].groupby(p2p["ts"].dt.to_period("M"))["new_payee"].mean()
+print("\\nshare of unlabelled P2P payments that are a first payment to that payee, by month:", mon.round(3).to_dict())"""),
+    ("code", """\
+fig, ax = plt.subplots(figsize=(10, 3.6))
+x = np.arange(len(pa_t))
+cis = np.array([wilson(k, n) for k, n in zip(pa_t["fraud"], pa_t["payments"])]) * 100
+ax.bar(x, pa_t["rate_pct"], color=[RED if r > 2 else GREY for r in pa_t["rate_pct"]], width=0.62)
+ax.errorbar(x, pa_t["rate_pct"], yerr=[pa_t["rate_pct"] - cis[:, 0], cis[:, 1] - pa_t["rate_pct"]], fmt="none", ecolor=INK, lw=0.8, capsize=3)
+for i, (r, n) in enumerate(zip(pa_t["rate_pct"], pa_t["payments"])):
+    ax.text(i + 0.33, r + 0.25, f"{r:.1f}%", fontsize=9, color=INK)
+ax.set_xticks(x, [f"payee {a}\\n{n / N_DAYS:,.0f} payments a day" for a, n in zip(pa_t.index, pa_t["payments"])], fontsize=8.5)
+ax.set_ylim(0, cis[:, 1].max() * 1.12)
+ax.set_ylabel("labelled fraud, % of P2P payments")
+old = pa_t.loc["120d+", "rate_pct"]
+ax.set_title(f"Paying an account under 60 days old: about {young['y'].mean() / p2p.loc[p2p['payee_age_d'] >= 60, 'y'].mean():.0f}x the fraud rate of paying an older one")
+fig.savefig(IMG / "02_payee_age.png"); plt.show()"""),
+    ("md", """\
+New accounts are also where genuine new customers are (20% of customers sign up during the period), so payee age is a ranking
+signal, not a block. **"First payment to this payee"** turned out weak, partly because the history only starts on 1 Jun: the share
+of ordinary payments that look like a first payment falls month by month (last line above) as history builds up. It is checked
+again on the validation month."""),
+    ("md", "## 6. Signals side by side, judged the way the queue will be"),
+    ("md", """\
+For each yes/no signal: how often it fires (payments a day, against 25 reviews), the fraud rate when it fires with a 95% interval,
+the lift over the base rate, and the share of labelled fraud money it covers. A signal that covers a lot of money but fires 150
+times a day cannot be a queue on its own; one that fires twice a day at 60% precision is a near-free win."""),
+    ("code", """\
+signals = {
+    "amount >= Rs 10,000": pay["amount"] >= 10_000,
+    "payee account < 60 days": pay["payee_age_d"] < 60,
+    "payee < 60 days and amount >= Rs 5,000": (pay["payee_age_d"] < 60) & (pay["amount"] >= 5_000),
+    "payee received 3+ payments in 7 days, account < 60 days": (pay["payee_in_7d"] >= 3) & (pay["payee_age_d"] < 60),
+    "payee received 5+ payments in 7 days": pay["payee_in_7d"] >= 5,
+    "security event on payer in last 24 h": pay["security_24h"],
+    "wrong PIN on payer in last hour": pay["wrong_pin_1h"],
+    "2+ other outgoing payments in last hour": pay["out_1h"] >= 2,
+    "midnight to 5 am": pay["hr"] < 5,
+    "device first used in last 24 h": pay["new_device_24h"],
+    "first payment to this payee": pay["new_payee"],
+}
+fraud_money = pay.loc[pay["y"], "amount"].sum()
+rows = []
+for name, m in signals.items():
+    k, n = int(pay.loc[m, "y"].sum()), int(m.sum()); lo, hi = wilson(k, n)
+    rows.append(dict(signal=name, per_day=n / N_DAYS, fraud=k, precision=k / n, ci_lo=lo, ci_hi=hi, lift=(k / n) / base,
+                     money_coverage=pay.loc[m & pay["y"], "amount"].sum() / fraud_money))
+sig = pd.DataFrame(rows).sort_values("lift", ascending=False)
+sig.round(4).to_csv(MART / "eda_signals.csv", index=False)
+print(f"base rate {base:.2%}; {pay['y'].sum() / N_DAYS:.1f} labelled fraud payments a day")
+print(sig.round(3).to_string(index=False))"""),
+    ("code", """\
+fig, ax = plt.subplots(figsize=(10, 4.6))
+ax.axvspan(0.08, CAPACITY, color="#f4f5f7", zorder=0)
+ax.text(1.0, 0.1, f"fits in {CAPACITY}\\nreviews a day", color=MUTED, fontsize=9)
+short = {"wrong PIN on payer in last hour": ("wrong PIN, last hour", (10, -3)),
+         "security event on payer in last 24 h": ("security event, last 24 h", (40, 34)),
+         "2+ other outgoing payments in last hour": ("burst: 2+ payments in an hour", (-8, 18)),
+         "payee received 5+ payments in 7 days": ("payee fan-in 5+ in 7 days", (-30, -26)),
+         "payee received 3+ payments in 7 days, account < 60 days": ("young payee with fan-in 3+", (14, -12)),
+         "payee < 60 days and amount >= Rs 5,000": ("young payee, Rs 5,000+", (18, 4)),
+         "payee account < 60 days": ("payee < 60 days", (8, 22)),
+         "midnight to 5 am": ("midnight to 5 am", (-20, 18)),
+         "amount >= Rs 10,000": ("Rs 10,000+", (-60, -24)),
+         "device first used in last 24 h": ("new device", (-6, -26)),
+         "first payment to this payee": ("first payment to payee", (6, 40))}
+for _, r in sig.iterrows():
+    c = RED if r["per_day"] <= CAPACITY and r["precision"] >= 0.3 else SLATE
+    ax.scatter(r["per_day"], r["precision"], s=40 + 900 * r["money_coverage"], color=c, alpha=0.75, edgecolor="white", zorder=3)
+    lab_, off = short[r["signal"]]
+    ax.annotate(f"{lab_} ({r['money_coverage']:.0%})", (r["per_day"], r["precision"]), xytext=off, textcoords="offset points", fontsize=8, color=INK,
+                arrowprops=dict(arrowstyle="-", color=GREY, lw=0.6, shrinkA=0, shrinkB=4))
+ax.text(0.99, 0.97, "bubble size and (%) = share of labelled fraud money covered", transform=ax.transAxes, ha="right", va="top", fontsize=8, color=MUTED)
+ax.set_xscale("log"); ax.set_xlim(0.8, 1500); ax.set_ylim(-0.08, 1.08)
+ax.set_xlabel("payments a day the signal fires on (log scale)"); ax.set_ylabel("share of them that are labelled fraud")
+ax.set_title("The precise signals cover little money; the broad ones fire too often to review")
+fig.savefig(IMG / "02_signal_map.png"); plt.show()"""),
+    ("md", """\
+No single signal is a queue. The precise ones (wrong PIN, security event, bursts of payments, a payee receiving from many people)
+fire a few times a day and catch a fraction of the money each. The broad ones (amount, payee age) cover most of the money but fire
+100+ times a day. That is the case for **combining** them into one ranked score on Thursday, rather than adding rules."""),
+    ("md", """\
+## 7. The receiving side: accounts that pass money straight through
+
+Labels never mark a withdrawal, so mules have to be found from how their accounts behave. For every account that received a P2P
+payment in the train window: how much came in, how quickly it went out to a bank, and whether investigators had frozen it as a mule
+by 30 Sep."""),
+    ("code", """\
+acct = sql(f\"\"\"
+WITH inflow AS (SELECT counterparty_id AS account_id, ts, amount FROM transactions
+                WHERE status = 'SUCCESS' AND channel = 'P2P' AND ts >= '{TRAIN_START}' AND ts < '{TRAIN_END}'),
+wd AS (SELECT account_id, ts, amount FROM transactions
+       WHERE status = 'SUCCESS' AND channel = 'BANK_WITHDRAWAL' AND ts >= '{TRAIN_START}' AND ts < '{TRAIN_END}'),
+nxt AS (                -- for each receipt, the account's next withdrawal (ASOF join: first withdrawal at or after the receipt)
+    SELECT i.account_id, i.ts, i.amount, w.ts AS next_wd
+    FROM inflow i ASOF LEFT JOIN wd w ON w.account_id = i.account_id AND w.ts >= i.ts),
+fz AS (SELECT DISTINCT account_id FROM account_actions WHERE reason = 'MULE_INVESTIGATION' AND action_ts < '{LABEL_ASOF}')
+SELECT n.account_id, count(*) AS receipts, count(DISTINCT s.account_id) AS senders, sum(n.amount) AS amount_in,
+       median(date_diff('minute', n.ts, n.next_wd) / 60.0) AS median_h_to_withdrawal,
+       coalesce(any_value(w2.out), 0) / sum(n.amount) AS withdrawn_share,
+       n.account_id IN (SELECT account_id FROM fz) AS frozen_mule
+FROM nxt n
+JOIN (SELECT counterparty_id AS account_id_r, account_id, ts FROM transactions WHERE status = 'SUCCESS' AND channel = 'P2P') s
+     ON s.account_id_r = n.account_id AND s.ts = n.ts
+LEFT JOIN (SELECT account_id, sum(amount) AS out FROM wd GROUP BY 1) w2 ON w2.account_id = n.account_id
+GROUP BY n.account_id\"\"\")
+summ = acct.groupby("frozen_mule").agg(accounts=("account_id", "size"), median_receipts=("receipts", "median"), median_senders=("senders", "median"),
+        median_amount_in=("amount_in", "median"), median_h_to_withdrawal=("median_h_to_withdrawal", "median"), median_withdrawn_share=("withdrawn_share", "median"))
+print(summ.round(2).to_string())
+acct["pass_through"] = (acct["receipts"] >= 3) & (acct["median_h_to_withdrawal"] < 12) & (acct["withdrawn_share"] >= 0.5)
+pt = acct[acct["pass_through"]]
+print(f"\\npass-through pattern (3+ receipts, money out to a bank within 12 h at the median, half or more withdrawn): {len(pt)} accounts")
+print(f"  of which frozen as mules by 30 Sep: {pt['frozen_mule'].sum()} ({pt['frozen_mule'].mean():.0%}); "
+      f"frozen mules showing the pattern: {pt['frozen_mule'].sum()} of {acct['frozen_mule'].sum()}")"""),
+    ("code", """\
+fig, ax = plt.subplots(figsize=(10, 3.8))
+h = acct.dropna(subset=["median_h_to_withdrawal"])
+bins = np.logspace(np.log10(0.05), np.log10(3000), 40)
+ax.hist(h.loc[~h["frozen_mule"], "median_h_to_withdrawal"], bins=bins, color=GREY, label="other receiving accounts")
+ax2 = ax.twinx()
+ax2.hist(h.loc[h["frozen_mule"], "median_h_to_withdrawal"], bins=bins, color=RED, alpha=0.8)
+ax2.spines["right"].set_visible(True); ax2.set_ylabel("frozen mules", color=RED); ax2.tick_params(axis="y", colors=RED); ax2.grid(False)
+ax.set_xscale("log"); ax.set_xlabel("median hours from receiving a payment to the next bank withdrawal (log scale)"); ax.set_ylabel("other accounts", color=MUTED)
+m_ = h.loc[h["frozen_mule"], "median_h_to_withdrawal"].median(); o_ = h.loc[~h["frozen_mule"], "median_h_to_withdrawal"].median()
+ax.axvline(12, color=INK, lw=0.8, ls=":"); ax.text(12.5, ax.get_ylim()[1] * 0.92, "12 hours", fontsize=9)
+ax.set_title(f"Mules withdraw within hours (median {m_:.1f} h); other accounts that ever withdraw take weeks (median {o_:,.0f} h)")
+fig.savefig(IMG / "02_passthrough.png"); plt.show()"""),
+    ("md", """\
+Two scales are used because frozen mules are a few hundred accounts among tens of thousands; the shapes, not the heights, are the
+point. Accounts with no withdrawal at all are not in the chart (most genuine receivers never withdraw in the window). Freezes are
+themselves incomplete and late, so "not frozen" is not "not a mule": section 8 checks how many pass-through accounts are mules
+nobody had frozen yet."""),
+    ("md", """\
+## 8. Answer key: are the labels showing us the right picture?
+
+**This section reads `data/truth`, which no rule or model may use.** It checks whether the conclusions above, drawn from labels,
+would hold for the fraud that was never reported."""),
+    ("code", """\
+truth = pd.read_csv(TRUTH / "txn_truth.csv")
+acc_truth = pd.read_csv(TRUTH / "account_truth.csv")
+pt_ = pay.merge(truth[["txn_id", "is_fraud", "typology"]], on="txn_id", how="left", validate="one_to_one")
+assert (pt_["txn_id"].values == pay["txn_id"].values).all()   # same rows, same order, so the signal masks line up
+victim = pt_[pt_["typology"].isin(["scam_payment", "ato_payment"])]
+print("victim-side fraud in the train window, labelled by 30 Sep vs not:")
+print(victim.groupby("typology").agg(payments=("y", "size"), labelled=("y", "mean"), money=("amount", "sum"),
+      money_labelled=("amount", lambda s: s[victim.loc[s.index, "y"]].sum() / s.sum())).round(3).to_string())
+lab_mix = victim[victim["y"]]["typology"].value_counts(normalize=True); true_mix = victim["typology"].value_counts(normalize=True)
+print(f"\\ntakeovers are {lab_mix['ato_payment']:.1%} of labelled fraud payments but {true_mix['ato_payment']:.1%} of all fraud payments")
+# does the security-event split recover the typology?
+lv = victim[victim["y"]]
+print(f"labelled fraud split by the security-event trace: takeover-like payments that are takeovers {lv.loc[lv['security_24h'], 'typology'].eq('ato_payment').mean():.1%}; "
+      f"takeovers with the trace {lv.loc[lv['typology'].eq('ato_payment'), 'security_24h'].mean():.1%}")
+print()
+rows = []
+for name, m in signals.items():
+    rows.append(dict(signal=name, labelled_money_coverage=pay.loc[m & pay["y"], "amount"].sum() / fraud_money,
+                     true_money_coverage=victim.loc[m.loc[victim.index], "amount"].sum() / victim["amount"].sum()))
+print("does each signal cover the same share of ALL victim fraud money as of labelled fraud money?")
+print(pd.DataFrame(rows).round(3).to_string(index=False))"""),
+    ("code", """\
+acct_t = acct.merge(acc_truth, on="account_id", how="left")
+pt2 = acct_t[acct_t["pass_through"]]
+print(f"pass-through accounts: {len(pt2)}; real mules (answer key): {(pt2['role'] == 'mule').sum()} ({(pt2['role'] == 'mule').mean():.0%})")
+print(f"  real mules not yet frozen by 30 Sep among them: {((pt2['role'] == 'mule') & ~pt2['frozen_mule']).sum()}")
+print(f"  roles of the rest: {pt2.loc[pt2['role'] != 'mule', 'role'].value_counts().to_dict()}")
+live = acct_t[acct_t["role"] == "mule"]
+print(f"mules that received a P2P payment in the train window: {len(live)}; showing the pattern: {live['pass_through'].sum()} ({live['pass_through'].mean():.0%})")"""),
+    ("md", """\
+## 9. What the exploration says for the next three days
+
+* **Fraud money is concentrated, but not where the legacy rules look.** It is in P2P payments of Rs 5,000 or more to young accounts,
+  and in the evening rather than at night. The night rule (R02) can only reach takeovers.
+* **The payee carries the strongest broad signal.** Payee account age and the payee's recent fan-in are known before any complaint
+  and separate fraud far better than anything about the payer, except the takeover trace.
+* **Precise signals are few and cheap.** Wrong PIN, a recent security event, a burst of payments and a high fan-in each fire a few
+  times a day at high precision. Together with amount and payee age they should be combined into one score, ranked, and cut at 25.
+* **Labels under-show scams.** Takeover victims report more often, so labelled fraud over-represents takeovers. A model trained on
+  labels will learn takeovers better than scams; evaluation by fraud money should be checked by typology on the answer key.
+* **Mules can be found from behaviour, before investigators get to them.** Fast pass-through to a bank is rare among ordinary
+  accounts. The account side (Thursday) combines it with shared devices, phones and payout accounts.
+
+Wednesday turns these signals into a point-in-time feature mart in SQL; Thursday builds and validates the scores."""),
+]
+
+NOTEBOOKS = {"01_data_quality": NB01, "02_eda": NB02}
 
 
 def build(cells):
