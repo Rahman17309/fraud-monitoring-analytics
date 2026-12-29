@@ -5,8 +5,8 @@ and the money leaves through mule accounts that cash out within hours. Its five-
 analysts can read, so whether an alert is reviewed depends on what time it fired. This project rebuilds monitoring around that
 constraint: rules, anomaly detection and a network of linked accounts, judged by how much fraud money 25 reviews a day can catch.
 
-> **Status: in progress, day 1 of 7 (28 Dec 2026 to 3 Jan 2027).** Done: data, cleaning, validation and the monitoring design. No
-> rule or model has been built yet. Next: exploratory analysis of how each fraud type looks in the data.
+> **Status: in progress, day 2 of 7 (28 Dec 2026 to 3 Jan 2027).** Done: data, cleaning, validation, the monitoring design and
+> exploratory analysis of the train window. No rule or model has been built yet. Next: a point-in-time feature mart in SQL.
 
 ## The business questions
 1. **Fraud operations:** which 25 payments should the analysts review each day to stop the most fraud money?
@@ -52,6 +52,52 @@ One alert in seven is on a QA test account. The rules raised an alert on 79.1% o
 last weeks always look safer than they were. About one in six rupees lost to scams is never reported. Mules are never labelled at
 payment level; they appear only when investigators freeze them, a median of 10.9 days after their ring's first scam.
 
+## What the exploration found on day 2
+
+Train window only (payments 1 Jun to 9 Sep, labels as known on 30 Sep), so October to December stay unseen for validation and test.
+All figures from [`notebooks/02_eda.ipynb`](notebooks/02_eda.ipynb).
+
+| Finding | Number |
+|---|---|
+| Outgoing payments / labelled fraud | 230,475 (2,282 a day) / 971 (0.42%, 9.6 a day), Rs 142.8 lakh |
+| Labelled fraud money that is P2P | **91.7%**; bank withdrawals labelled: **0** (mules' cash-outs are never reported) |
+| Median amount: labelled fraud / other P2P / rejected disputes | Rs 10,950 / Rs 783 / Rs 906 |
+| P2P payments of Rs 5,000 or more | 109 a day, **96%** of P2P fraud money |
+| Midnight to 5 am | 1.7% of payments, 20.6% of labelled fraud (50.0 vs 3.4 per 1,000) |
+| Payee account under 60 days old | 21.9% of P2P payments, **92.5%** of labelled P2P fraud (**44x** the rate of older payees) |
+| Payee received 5-9 payments in the previous 7 days | 58.8% of such payments are labelled fraud |
+| Precise signals (wrong PIN, security event, burst, payee fan-in) | each fires **1 to 5 times a day** at 61% to 98% precision, covering 8% to 37% of fraud money |
+| Frozen mules: median hours from receiving to the next bank withdrawal | **6.7 h**, against 544 h for other receiving accounts |
+| Accounts with a pass-through pattern | 118; 88 already frozen; answer key: 105 are mules, **17 of them not yet frozen** |
+
+![Signal map](images/02_signal_map.png)
+
+**No single signal is a queue.** The precise signals fire a few times a day and catch a slice of the money each. The broad ones,
+amount and payee age, cover about 80% of the fraud money but fire 30 to 150 times a day. The case for Thursday is one combined,
+ranked score cut at 25, not more rules.
+
+![Payee age](images/02_payee_age.png)
+
+**The payee says more than the payer.** Mule accounts start receiving about a week after they are opened, so payments to accounts 7
+to 14 days old are 37% fraud. Genuine new customers are there too, so payee age ranks; it does not block.
+
+![Hour profile](images/02_hour_profile.png)
+
+**Two kinds of fraud, two shapes.** Labels do not name the type, but a takeover leaves a SIM change, reset or new-device login on
+the payer's account first. Those payments peak at night; the rest, scams, follow the evening. The legacy night rule can only reach
+the takeover share. The answer key confirms the split: 99.3% of payments with the trace are takeovers.
+
+![Pass-through](images/02_passthrough.png)
+
+**Mules are visible from behaviour.** Money that arrives in a mule account leaves for a bank within hours. Ordinary accounts that
+withdraw at all take weeks. A simple pass-through rule finds 118 accounts, 89% of them real mules, 17 of which investigators had
+not frozen yet. It sees only 43% of mules, because many pass money to another mule instead of a bank: the network work on Thursday
+is for those.
+
+**What the labels hide (answer key).** 98.4% of takeover money is labelled against 84.0% of scam money, so labelled fraud
+over-represents takeovers (30.0% of labelled fraud payments against 25.9% of all). Each signal's coverage of all fraud money is
+within 4 points of its coverage of labelled fraud money, so the conclusions above hold for unreported fraud too.
+
 ## Method
 - **Data:** a seeded generator (`src/generate_data.py`) writes 8 raw extracts and an answer key. Synthetic data was a choice: real
   fraud labels cannot tell you what was never reported, so a real dataset could not show what a monitoring system misses.
@@ -60,6 +106,9 @@ payment level; they appear only when investigators freeze them, a median of 10.9
 - **Monitoring design:** [docs/monitoring_plan.md](docs/monitoring_plan.md), written before any rule or model: two decisions scored
   separately, fraud money caught at 25 reviews a day as the main metric, a 21-day label maturity rule, a time split with a test window
   scored once, and what each feature may see.
+- **Exploration:** `notebooks/02_eda.ipynb`, train window only. Signals are computed in DuckDB SQL as of each payment's timestamp
+  (window frames that end before the current row, ASOF joins); rates carry 95% Wilson intervals; the signal table is in
+  `data/mart/eda_signals.csv`.
 
 ## Limits
 - The data is synthetic. Findings about the method carry over; the rupee figures describe a fictional company.
@@ -76,10 +125,10 @@ pip install -r requirements.txt
 ## Repository
 ```
 src/         generate_data.py, clean.py, build_notebooks.py, run_notebooks.py
-notebooks/   01_data_quality.ipynb (executed)
+notebooks/   01_data_quality.ipynb, 02_eda.ipynb (executed)
 docs/        data_dictionary.md, monitoring_plan.md
 data/clean/  dq_log.csv, validation.json (row-level parquet files are regenerated)
-data/mart/   daily_channel.csv, ledger_tie.csv
+data/mart/   daily_channel.csv, ledger_tie.csv, eda_signals.csv
 images/      charts
 LEARNING.md  what I did each day, concepts, interview Q&A
 ```

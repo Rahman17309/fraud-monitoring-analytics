@@ -38,6 +38,8 @@ bank withdrawals 40,001 (Rs 19.35 cr). 18,020 attempts failed, 231 of them on a 
 ## Marts (`data/mart/`, committed)
 - `daily_channel.csv`: attempts, successes, amount and wrong-PIN failures per day and channel.
 - `ledger_tie.csv`: clean totals next to the ledger for all 840 day-channels.
+- `eda_signals.csv`: for 11 yes/no signals on train-window payments: payments a day, labelled fraud, precision with a 95% Wilson
+  interval, lift over the base rate and share of labelled fraud money covered (from `notebooks/02_eda.ipynb`).
 
 ## Answer key (`data/truth/`, regenerated; never read by `clean.py`)
 - `txn_truth.csv`: `is_fraud`, `typology` (`genuine`, `scam_payment`, `ato_payment`, `mule_layering`, `mule_cashout`, `mule_camouflage`, `internal_test`), `ring_id`, `incident_id`, the real device id.
