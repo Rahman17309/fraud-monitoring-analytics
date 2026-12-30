@@ -1,0 +1,7 @@
+window,labels_asof,queue,reviews_per_day,fraud_caught,precision,money_caught,vdr_at_25,fraud_count_recall
+train,2026-09-30,legacy_as_operated,17.4356,408,0.2317,7961091.0,0.5575,0.4202
+train,2026-09-30,legacy_cleaned,21.5347,446,0.2051,9889656.0,0.6926,0.4593
+train,2026-09-30,ceiling,9.5545,965,1.0,14259930.0,0.9986,0.9938
+validation,2026-12-28,legacy_as_operated,18.0645,81,0.1446,1596366.0,0.5725,0.4451
+validation,2026-12-28,legacy_cleaned,21.5484,98,0.1467,2105058.0,0.7549,0.5385
+validation,2026-12-28,ceiling,5.871,182,1.0,2788557.0,1.0,1.0

@@ -645,7 +645,325 @@ print(f"mules that received a P2P payment in the train window: {len(live)}; show
 Wednesday turns these signals into a point-in-time feature mart in SQL; Thursday builds and validates the scores."""),
 ]
 
-NOTEBOOKS = {"01_data_quality": NB01, "02_eda": NB02}
+NB03 = [
+    ("md", """\
+# 03 · SQL deep-dive: a point-in-time feature mart, account links and the baselines to beat
+
+**Question:** can every signal from day 2 be computed for every payment, from 1 Jun to 27 Dec, using only what the fraud team could
+have known at that moment, and what do the two legacy baselines catch at 25 reviews a day?
+
+All of it is SQL in [`sql/`](../sql), run by `src/features.py` on DuckDB:
+
+| File | Builds | SQL techniques |
+|---|---|---|
+| `10_account_links.sql` | `account_pairs`: accounts sharing a device, address or payout account, with the time each link became known | self-join on a shared key, `greatest()` for the time both sides existed |
+| `20_payment_features.sql` | `payment_features`: one row per outgoing payment, 24 feature columns | event streams built with `UNION ALL`, named `WINDOW`s with `RANGE` frames that end 1 µs before the row, `FILTER` inside window aggregates, `count(DISTINCT) OVER` |
+| `30_link_components.sql` | `link_components`: linked groups of accounts as known on a date | recursive CTE (reachability with `UNION`) |
+| `40_baselines.sql` | `queue_scores`, `queue_weekly`: VDR@25 for the legacy queue as operated, cleaned, and a perfect ranker | `QUALIFY row_number() OVER (PARTITION BY day ...)`, running totals |
+
+Train window for the feature checks: payments 1 Jun to 9 Sep, labels as known on 30 Sep. The baselines are also scored on the
+validation month (October, labels as of 28 Dec), which is allowed by the plan: it is where methods are compared. **November and
+December are not scored.** The answer key is read only in section 5, and the cell says so."""),
+    ("code", SETUP + '''\
+import sys, time
+from sklearn.metrics import roc_auc_score
+sys.path.insert(0, str(ROOT / "src"))
+import features as F
+TRAIN_START, TRAIN_END, LABEL_ASOF = "2026-06-01", "2026-09-10", "2026-09-30"
+VAL_START, VAL_END = "2026-10-01", "2026-11-01"
+'''),
+    ("md", "## 1. Build the mart"),
+    ("code", """\
+fcon = F.connect()
+F.build(fcon)      # timings are printed by `python src/features.py`, not here, so a rebuild gives a byte-identical notebook
+print(fcon.sql(\"\"\"
+    SELECT channel, count(*) AS payments, min(ts)::DATE AS first, max(ts)::DATE AS last,
+           count(*) FILTER (WHERE ts < '2026-09-10') AS train, count(*) FILTER (WHERE ts >= '2026-10-01' AND ts < '2026-11-01') AS validation
+    FROM payment_features GROUP BY 1 ORDER BY 2 DESC\"\"\").df().to_string(index=False))
+cols = [c for c in fcon.sql("SELECT * FROM payment_features LIMIT 0").df().columns]
+print(f"\\n{len(cols)} columns:", ", ".join(cols))
+lab = fcon.sql(f"SELECT txn_id FROM txn_labels WHERE outcome = 'CONFIRMED' AND first_reported_ts < '{LABEL_ASOF}'").df()
+pf = fcon.sql(f"SELECT * FROM payment_features WHERE ts >= '{TRAIN_START}' AND ts < '{TRAIN_END}' ORDER BY ts, txn_id").df()
+pf["y"] = pf["txn_id"].isin(lab["txn_id"])
+print(f"\\ntrain window: {len(pf):,} payments, {pf['y'].sum():,} labelled fraud; day 2 had 230,475 and 971 (same population)")"""),
+    ("md", """\
+## 2. A data problem the mart exposed: payees that "sign up" after they are paid
+
+Day 2 took the payee's age from `accounts.signup_ts`. The first feature-mart run gave ages down to -202 days: the accounts extract is
+a snapshot, and for thousands of accounts `signup_ts` is later than payments they received (on a real system: a wallet opened on a
+phone number that could already receive UPI payments). Day 2's banding put these payments in no band, but its "under 60 days" line
+counted them as young. The mart now measures **days since the account was first seen**: its signup or its first activity,
+whichever is earlier."""),
+    ("code", """\
+acc = sql("SELECT account_id, signup_ts FROM accounts")
+p2p = pf[pf["channel"] == "P2P"].merge(acc.rename(columns={"account_id": "counterparty_id", "signup_ts": "payee_signup"}), on="counterparty_id", how="left")
+p2p["age_signup"] = (p2p["ts"] - p2p["payee_signup"]).dt.total_seconds() / 86400
+allp = fcon.sql("SELECT count(*) AS n, count(DISTINCT counterparty_id) AS payees FROM payment_features WHERE payee_signup_later").df()
+gap = -p2p.loc[p2p["age_signup"] < 0, "age_signup"]
+print(f"all P2P payments, 1 Jun to 27 Dec, to a payee whose signup_ts is later: {allp['n'][0]:,} to {allp['payees'][0]:,} accounts")
+print(f"train window: {(p2p['age_signup'] < 0).sum():,} of {len(p2p):,} P2P payments ({(p2p['age_signup'] < 0).mean():.1%}); "
+      f"signup a median {gap.median():.0f} days later (max {gap.max():.0f}); labelled fraud among them: {p2p.loc[p2p['age_signup'] < 0, 'y'].sum()}")
+rows = []
+for name, age in [("day 2: days since signup_ts", p2p["age_signup"]), ("day 3: days since first seen", p2p["payee_age_d"])]:
+    young = age < 60
+    rate_y, rate_o = p2p.loc[young, "y"].mean(), p2p.loc[~young, "y"].mean()
+    rows.append({"definition": name, "share_of_P2P_payments": young.mean(), "share_of_labelled_P2P_fraud": p2p.loc[young, "y"].sum() / p2p["y"].sum(),
+                 "fraud_rate_young_pct": 100 * rate_y, "fraud_rate_older_pct": 100 * rate_o, "rate_ratio": rate_y / rate_o})
+print()
+print(pd.DataFrame(rows).round(3).to_string(index=False))"""),
+    ("md", """\
+The conclusion survives and gets sharper: payments to young payees are a smaller slice of traffic than day 2 said, and almost all of
+the labelled fraud is still there, so the rate ratio rises. The README's day-2 table is corrected with these numbers."""),
+    ("md", """\
+## 3. Feature catalog: what each column means and how well it ranks on its own
+
+Ranking power is measured as the single-feature AUC on train-window P2P payments (where 92% of labelled fraud money is): the
+chance a random labelled-fraud payment scores higher than a random other one. 0.5 is no signal. A value under 0.5 means fraud sits
+at the low end (payee age, pair history). Missing values get the fill in the table, which Thursday's models will use too."""),
+    ("code", """\
+CATALOG = [  # column, group, definition, fill for missing
+    ("amount", "payment", "payment amount, Rs", None),
+    ("hr", "payment", "hour of the payment, IST", None),
+    ("amount_vs_payer_median", "payer", "amount / payer's median outgoing amount over the previous 90 days", 1.0),
+    ("payer_age_d", "payer", "days since the payer was first seen", None),
+    ("payer_out_1h", "payer", "payer's outgoing payments in the previous hour", None),
+    ("payer_out_24h", "payer", "payer's outgoing payments in the previous 24 h", None),
+    ("payer_amt_24h", "payer", "payer's outgoing amount in the previous 24 h", None),
+    ("payer_out_90d", "payer", "payer's outgoing payments in the previous 90 days", None),
+    ("payer_sec_24h", "payer", "SIM changes, password resets and new-device logins in the previous 24 h", None),
+    ("payer_h_since_sec", "payer", "hours since the payer's last security event (none: 10,000)", 10_000),
+    ("payer_wrong_pin_1h", "payer", "wrong-PIN failures in the previous hour", None),
+    ("device_h_known", "device", "hours since the payer first used this device (first use: 0)", 0),
+    ("device_other_accounts", "device", "other accounts that used this device before", 0),
+    ("payee_age_d", "payee", "days since the payee was first seen", None),
+    ("pair_prior_n", "payee", "earlier payments from this payer to this payee since 1 Jun", None),
+    ("payee_in_7d", "payee", "P2P payments the payee received in the previous 7 days", None),
+    ("payee_senders_7d", "payee", "distinct senders to the payee in the previous 7 days", None),
+    ("payee_in_amt_24h", "payee", "amount the payee received in the previous 24 h", None),
+    ("payee_in_amt_7d", "payee", "amount the payee received in the previous 7 days", None),
+    ("payee_wd_share_7d", "payee", "payee's bank withdrawals / receipts, previous 7 days (no receipts: 0)", 0),
+    ("payee_p2p_out_7d", "payee", "P2P payments the payee sent in the previous 7 days (layering)", None),
+    ("payee_complaints_before", "network", "complaints already filed about payments the payee received", None),
+    ("payee_linked_accounts", "network", "accounts linked to the payee by device, address or payout account, link known before", None),
+    ("payee_linked_frozen", "network", "of those, accounts already frozen as mules", None),
+]
+p2p_tr = pf[pf["channel"] == "P2P"]
+rows = []
+for col, grp, desc, fill in CATALOG:
+    x = p2p_tr[col].astype(float); x = x.fillna(fill) if fill is not None else x
+    auc = roc_auc_score(p2p_tr["y"], x)
+    rows.append(dict(feature=col, group=grp, definition=desc, missing_pct=100 * pf[col].isna().mean(), fill=fill,
+                     median_fraud=x[p2p_tr["y"]].median(), median_other=x[~p2p_tr["y"]].median(), auc=auc, strength=abs(auc - 0.5)))
+cat = pd.DataFrame(rows).sort_values("strength", ascending=False)
+cat.drop(columns="strength").round(3).to_csv(MART / "feature_catalog.csv", index=False)
+print(f"P2P payments in the train window: {len(p2p_tr):,}, labelled fraud {p2p_tr['y'].sum():,}\\n")
+print(cat[["feature", "group", "missing_pct", "median_fraud", "median_other", "auc"]].round(3).to_string(index=False))"""),
+    ("code", """\
+gc = {"payment": GREY, "payer": SLATE, "device": AMBER, "payee": RED, "network": INK}
+c2 = cat.iloc[::-1]
+fig, ax = plt.subplots(figsize=(10, 6.2))
+ax.barh(range(len(c2)), c2["auc"] - 0.5, left=0.5, color=[gc[g] for g in c2["group"]], height=0.66)
+for i, (a, f) in enumerate(zip(c2["auc"], c2["feature"])):
+    ax.text(a + (0.006 if a >= 0.5 else -0.006), i, f"{a:.2f}", va="center", ha="left" if a >= 0.5 else "right", fontsize=8, color=INK)
+ax.set_yticks(range(len(c2)), c2["feature"], fontsize=8.5)
+ax.axvline(0.5, color=INK, lw=0.8)
+ax.set_xlim(0.05, 1.0); ax.grid(axis="x", color="#e7e9ec"); ax.grid(axis="y", visible=False)
+ax.set_xlabel("single-feature AUC on train-window P2P payments (0.5 = no signal; left of the line: fraud at the low end)")
+for k, (g, c) in enumerate(gc.items()):
+    ax.text(0.86, 5.6 - k * 0.95, g, color=c, fontsize=9, fontweight="bold", va="center")
+t1, t2 = cat.iloc[0], cat.iloc[1]
+ax.set_title(f"Strongest alone: {t1['feature']} (AUC {t1['auc']:.2f}) and the new {t2['feature']} ({t2['auc']:.2f})")
+fig.savefig(IMG / "03_feature_auc.png"); plt.show()"""),
+    ("md", """\
+AUC is used here only to sort columns, not as the headline metric (the plan scores fraud money at 25 reviews a day). Three things
+stand out. **Amount** is the best single column, but day 2 showed it fires on 100+ payments a day. Right behind it is
+**`payee_linked_accounts`**, which needs the link table and did not exist on day 2: mule rings share devices and payout accounts,
+genuine payees mostly link to nobody. The **payee** columns as a group beat the payer's own history, as day 2 suggested.
+And several payer columns sit near 0.5 on their own but are precise when they fire (wrong PIN, security event): rare yes/no signals
+have low AUC by construction, which is why the day-2 signal map judged them by precision and volume instead.
+`payee_linked_frozen` is weak alone (0.55) because freezes come late; its value is precision on the accounts it does flag (section 5)."""),
+    ("md", """\
+## 4. Leakage test: rebuild the mart as it would have looked on a past date
+
+`F.connect(cutoff)` hides every row born after the cut-off (payments, logins, complaints, freezes, accounts) and runs the same SQL.
+If any feature of a payment made before the cut-off changes, that feature read the future. Two cut-offs, every column, every row.
+
+A test that always passes proves nothing, so it is run on two deliberately leaky columns too: the payee's receipts in a 7-day window
+**centred** on the payment, and the payee's complaints with **no time filter**."""),
+    ("code", """\
+LEAKY = \"\"\"
+SELECT t.txn_id,
+       count(*) OVER (PARTITION BY counterparty_id ORDER BY ts
+                      RANGE BETWEEN INTERVAL 84 HOUR PRECEDING AND INTERVAL 84 HOUR FOLLOWING) - 1 AS leaky_payee_in_centred_7d,
+       (SELECT count(*) FROM reports r JOIN transactions x USING (txn_id) WHERE x.counterparty_id = t.counterparty_id) AS leaky_payee_complaints_ever
+FROM transactions t WHERE t.status = 'SUCCESS' AND t.channel = 'P2P'\"\"\"
+
+def compare(a, b, key="txn_id"):
+    a, b = a.sort_values(key).reset_index(drop=True), b.sort_values(key).reset_index(drop=True)
+    assert (a[key].values == b[key].values).all(), "different payments"
+    out = {}
+    for c in a.columns.drop(key):
+        x, y = a[c], b[c]
+        if pd.api.types.is_numeric_dtype(x) and not pd.api.types.is_bool_dtype(x):
+            same = np.isclose(x.astype(float), y.astype(float), rtol=0, atol=1e-9, equal_nan=True)
+        else:
+            same = ((x == y) | (x.isna() & y.isna())).to_numpy()
+        out[c] = int((~same).sum())
+    return out
+
+feat_cols = [c for c in cols if c != "payee_signup_later"]      # the data-quality flag reads the snapshot on purpose
+results = []
+for cutoff in ["2026-08-01", "2026-10-01"]:
+    ccon = F.connect(cutoff); F.build(ccon)
+    sel = f"SELECT {', '.join(feat_cols)} FROM payment_features WHERE ts < '{cutoff}'"
+    a, b = fcon.sql(sel).df(), ccon.sql(sel).df()
+    diff = compare(a, b)
+    la, lb = (c.sql(f"SELECT * FROM ({LEAKY}) WHERE txn_id IN (SELECT txn_id FROM transactions WHERE ts < '{cutoff}')").df() for c in (fcon, ccon))
+    ldiff = compare(la, lb)
+    results.append(dict(cutoff=cutoff, payments_compared=len(a), columns=len(feat_cols) - 1, cells_compared=len(a) * (len(feat_cols) - 1),
+                        mismatched_cells=sum(diff.values()), **{f"{k} (control)": v for k, v in ldiff.items()}, control_rows=len(la)))
+    assert sum(diff.values()) == 0, {k: v for k, v in diff.items() if v}
+res = pd.DataFrame(results)
+print(res.T.to_string(header=False))
+for r in results:
+    print(f"\\ncut {r['cutoff']}: leaky centred window differs on {r['leaky_payee_in_centred_7d (control)'] / r['control_rows']:.1%} of P2P payments, "
+          f"leaky complaint count on {r['leaky_payee_complaints_ever (control)'] / r['control_rows']:.1%}")"""),
+    ("md", """\
+**Every one of the mart's cells is identical** on both cut-offs, while the two leaky controls change on hundreds of payments, so
+the test can fail. The share is small (under 1%) because most payees receive rarely; a leak does not have to touch many rows to
+inflate a validation score, because the rows it touches are the ones near fraud. The second control is the classic mistake: "how many complaints has this payee had" without a time
+filter looks harmless in a notebook and quietly hands the model the answer.
+
+Note what the test does and does not cover. It proves no feature reads rows that did not exist yet. It cannot catch a column that
+was *edited* later in the source system (a corrected amount, a back-dated signup); for those the protection is the snapshot design
+of the extracts and the `payee_signup_later` problem above."""),
+    ("md", """\
+## 5. Account links and linked groups, in SQL
+
+Shared device, shared address, shared payout account. Households share devices and addresses innocently, so a link is evidence, not
+a verdict. Groups are connected components of the links known on 30 Sep, from the recursive CTE in `30_link_components.sql`, and
+checked against networkx."""),
+    ("code", """\
+print(fcon.sql("SELECT link_types, count(*) AS pairs, min(valid_from)::DATE AS first_known FROM account_pairs GROUP BY 1 ORDER BY 2 DESC").df().to_string(index=False))
+F.run_sql(fcon, "30_link_components.sql", asof=LABEL_ASOF)
+comp = fcon.sql(f\"\"\"
+    SELECT c.*, coalesce(f.account_id IS NOT NULL, false) AS frozen_mule
+    FROM link_components c
+    LEFT JOIN (SELECT DISTINCT account_id FROM account_actions WHERE reason = 'MULE_INVESTIGATION' AND action_ts < '{LABEL_ASOF}') f USING (account_id)\"\"\").df()
+edges = fcon.sql(f"SELECT a, b FROM account_pairs WHERE valid_from < '{LABEL_ASOF}'").df()
+G = nx.from_pandas_edgelist(edges, "a", "b")
+nx_parts = sorted(sorted(c) for c in nx.connected_components(G))
+sql_parts = sorted(sorted(g["account_id"]) for _, g in comp.groupby("component"))
+print(f"\\nlinks known by {LABEL_ASOF}: {len(edges):,}; accounts with a link: {len(comp):,} in {comp['component'].nunique():,} groups "
+      f"(recursive CTE); same partition as networkx: {nx_parts == sql_parts}")
+g = comp.groupby("component").agg(size=("account_id", "size"), frozen=("frozen_mule", "sum"))
+print("\\ngroups by size:", g["size"].value_counts().sort_index().to_dict())
+hit = g[g["frozen"] > 0]
+print(f"groups containing an account frozen as a mule by {LABEL_ASOF}: {len(hit)}; accounts in them: {hit['size'].sum()}, "
+      f"of which not frozen: {(hit['size'] - hit['frozen']).sum()}")"""),
+    ("code", """\
+# ANSWER KEY: how good is "linked to a frozen mule" as a lead for investigators?
+acc_truth = pd.read_csv(TRUTH / "account_truth.csv")
+ct = comp.merge(acc_truth[["account_id", "role"]], on="account_id", how="left").merge(g[["frozen"]], left_on="component", right_index=True)
+lead = ct[(ct["frozen"] > 0) & ~ct["frozen_mule"]]
+rest = ct[(ct["frozen"] == 0)]
+print(f"unfrozen accounts in a group with a frozen mule: {len(lead)}; real mules {(lead['role'] == 'mule').sum()} ({(lead['role'] == 'mule').mean():.0%})")
+print(f"accounts in groups with no frozen mule: {len(rest)}; real mules {(rest['role'] == 'mule').sum()} ({(rest['role'] == 'mule').mean():.1%})")
+print("roles of the non-mule leads:", lead.loc[lead["role"] != "mule", "role"].value_counts().to_dict())
+by_size = ct.assign(mule=ct["role"] == "mule").groupby(ct["component"].map(g["size"]).clip(upper=8))["mule"].mean()
+print("share of linked accounts that are mules, by group size (8 = 8+):", by_size.round(3).to_dict())"""),
+    ("code", """\
+fig, ax = plt.subplots(figsize=(10, 3.6))
+sz = g.assign(kind=np.where(g["frozen"] > 0, "has a frozen mule", "no frozen mule")).groupby(["size", "kind"]).size().unstack(fill_value=0)
+x = np.arange(len(sz))
+ax.bar(x, sz.get("no frozen mule", 0), color=GREY, width=0.7)
+ax.bar(x, sz.get("has a frozen mule", 0), bottom=sz.get("no frozen mule", 0), color=RED, width=0.7)
+ax.set_xticks(x, sz.index); ax.set_xlabel(f"accounts in the linked group (links known by {LABEL_ASOF})"); ax.set_ylabel("groups")
+pairs2 = sz.loc[2].sum() if 2 in sz.index else 0
+ax.text(x[0] + 0.5, sz.sum(axis=1).max() * 0.85, f"{pairs2} pairs: mostly households\\nsharing a device and address", fontsize=9, color=MUTED)
+i5 = list(sz.index).index(5)
+ax.annotate("", xy=(x[-1] + 0.3, sz.sum(axis=1).max() * 0.2), xytext=(x[i5] - 0.3, sz.sum(axis=1).max() * 0.2),
+            arrowprops=dict(arrowstyle="-", color=RED, lw=1))
+ax.text((x[i5] + x[-1]) / 2, sz.sum(axis=1).max() * 0.23, "5+ accounts: rings (red = a member already frozen)", color=RED, ha="center", fontsize=9)
+big = g[g["size"] >= 5]
+ax.set_title(f"Linked groups of 5+ accounts: {len(big)}, and {(big['frozen'] > 0).mean():.0%} of them already contain a frozen mule")
+fig.savefig(IMG / "03_link_groups.png"); plt.show()"""),
+    ("md", """\
+Group size is the first cut: pairs are households, groups of five or more are almost always rings. Inside a ring that investigators
+have already touched, the unfrozen members are strong leads (the answer key shows most of them are mules investigators missed), and
+the payment mart already carries this as `payee_linked_frozen`, known at payment time. Thursday's account score combines it with
+the pass-through behaviour from day 2."""),
+    ("md", """\
+## 6. The baselines, in SQL: what 25 reviews a day catch today
+
+`40_baselines.sql` scores three queues per window. **As operated** is what happened. **Cleaned** keeps the same five rules but drops
+QA accounts and ranks each day's alerts by amount, cut at 25: a change that costs nothing to ship. **Ceiling** is a perfect ranker:
+each day's 25 largest labelled-fraud payments, the most any queue of this size could catch. Labelled fraud runs at about 10 payments
+a day, under the 25 reviews, so the ceiling is close to 100%: **capacity is not what limits this team, ranking is.**"""),
+    ("code", """\
+scores = []
+for window, (s, e, asof) in {"train": (TRAIN_START, TRAIN_END, LABEL_ASOF), "validation": (VAL_START, VAL_END, "2026-12-28")}.items():
+    F.run_sql(fcon, "40_baselines.sql", start=s, end=e, label_asof=asof)
+    q = fcon.sql("SELECT * FROM queue_scores").df().assign(window=window, labels_asof=asof)
+    scores.append(q)
+    if window == "validation":
+        weekly = fcon.sql("SELECT * FROM queue_weekly").df()
+base = pd.concat(scores)
+order = {"legacy_as_operated": 0, "legacy_cleaned": 1, "ceiling": 2}
+base = base.sort_values(["window", "queue"], key=lambda c: c.map(order) if c.name == "queue" else c).reset_index(drop=True)
+base[["window", "labels_asof", "queue", "reviews_per_day", "fraud_caught", "precision", "money_caught", "vdr_at_25", "fraud_count_recall"]].round(4).to_csv(MART / "baselines.csv", index=False)
+print(base[["window", "queue", "reviews_per_day", "fraud_caught", "precision", "money_caught", "vdr_at_25"]].round(3).to_string(index=False))
+print("\\nvalidation month, week by week (weeks starting Monday; the first and last are partial):")
+print(weekly.assign(wk=weekly["wk"].dt.date).round(3).to_string(index=False))"""),
+    ("code", """\
+# where does the cleaned queue lose the validation month's fraud money?
+F.run_sql(fcon, "40_baselines.sql", start=VAL_START, end=VAL_END, label_asof="2026-12-28")
+loss = fcon.sql(f\"\"\"
+WITH lab AS (SELECT txn_id FROM txn_labels WHERE outcome = 'CONFIRMED' AND first_reported_ts < '2026-12-28'),
+fr AS (SELECT f.txn_id, f.txn_date, f.amount FROM payment_features f JOIN lab USING (txn_id) WHERE f.ts >= '{VAL_START}' AND f.ts < '{VAL_END}'),
+al AS (SELECT txn_id, bool_or(is_internal) AS on_qa FROM alerts GROUP BY 1),
+ranked AS (SELECT p.txn_id, row_number() OVER (PARTITION BY p.txn_date ORDER BY p.amount DESC, p.txn_id) AS rk
+           FROM payment_features p JOIN al USING (txn_id) WHERE NOT al.on_qa AND p.ts >= '{VAL_START}' AND p.ts < '{VAL_END}')
+SELECT CASE WHEN r.txn_id IS NULL THEN 'no rule fired' WHEN r.rk <= 25 THEN 'reviewed (top 25 by amount)' ELSE 'alerted, ranked below 25' END AS outcome,
+       count(*) AS payments, sum(amount) AS money, sum(amount) / sum(sum(amount)) OVER () AS share_of_money
+FROM fr LEFT JOIN ranked r USING (txn_id) GROUP BY 1 ORDER BY 3 DESC\"\"\").df()
+print(loss.round(3).to_string(index=False))"""),
+    ("code", """\
+fig, ax = plt.subplots(figsize=(10, 3.9))
+labels_q = {"legacy_as_operated": "legacy, as operated", "legacy_cleaned": "legacy, cleaned", "ceiling": "perfect ranker (ceiling)"}
+cols_q = {"legacy_as_operated": GREY, "legacy_cleaned": SLATE, "ceiling": INK}
+for j, w in enumerate(["train", "validation"]):
+    sub = base[base["window"] == w].set_index("queue")
+    ax.text(0, j * 4.5 - 0.8, {"train": "Train, payments 1 Jun to 9 Sep (labels as of 30 Sep)", "validation": "Validation, October (labels as of 28 Dec)"}[w],
+            fontsize=9, fontweight="bold", color=INK, va="center")
+    for i, qn in enumerate(order):
+        y = j * 4.5 + i
+        v = sub.loc[qn, "vdr_at_25"]
+        ax.barh(y, v, color=cols_q[qn], height=0.72)
+        ax.text(v + 0.01, y, f"{v:.1%}  ({sub.loc[qn, 'precision']:.0%} of reviews are fraud)", va="center", fontsize=8.5, color=INK)
+ax.set_yticks([0, 1, 2, 4.5, 5.5, 6.5], [f"{labels_q[q]}" for q in order] * 2, fontsize=8.5)
+ax.set_ylim(7.1, -1.5); ax.set_xlim(0, 1.15); ax.grid(axis="x", color="#e7e9ec"); ax.grid(axis="y", visible=False)
+ax.set_xlabel("share of labelled fraud money caught by 25 reviews a day (VDR@25)")
+v = base[base["window"] == "validation"].set_index("queue")["vdr_at_25"]
+ax.set_title(f"October: the legacy rules catch {v['legacy_as_operated']:.0%} as operated, {v['legacy_cleaned']:.0%} cleaned; 25 reviews could catch {v['ceiling']:.0%}")
+plt.subplots_adjust(left=0.22)
+fig.savefig(IMG / "03_baselines.png"); plt.show()"""),
+    ("md", """\
+## 7. What day 3 hands to day 4
+
+* **A mart that cannot see the future, with the proof.** 24 feature columns per payment for 1 Jun to 27 Dec, built in about 4 seconds,
+  identical on every cell when rebuilt on data cut at 1 Aug and 1 Oct, while two deliberately leaky columns fail the same test.
+* **One correction to day 2.** Payee age now means days since first seen; the young-payee rate ratio was understated.
+* **New network columns are the strongest single rankers.** Complaints already filed against the payee and links to frozen mules
+  come from SQL over the complaint stream and the link table, and are known at payment time.
+* **The bar for Thursday.** On the validation month the cleaned legacy queue (free to ship) catches more than the queue as
+  operated and is the baseline a model must beat under the plan's decision rule. A perfect ranker would catch almost everything,
+  because labelled fraud is fewer than 25 payments a day. Of the money the cleaned queue misses, the larger part is on payments no
+  legacy rule fired on, so re-ranking the same alerts cannot close the gap; a score over all payments can.
+* **Leads for investigators, today.** Unfrozen accounts in a linked group with a frozen mule are a short list that needs no model."""),
+]
+
+NOTEBOOKS = {"01_data_quality": NB01, "02_eda": NB02, "03_feature_mart": NB03}
 
 
 def build(cells):
