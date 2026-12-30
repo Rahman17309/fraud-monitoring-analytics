@@ -150,3 +150,80 @@ A: I checked that against the answer key, which a real team would not have. Take
 fraud payments vs 26% of all), but each signal covers within 4 points of the same share of all fraud money as of labelled money, so
 the ranking of signals holds. In real life I would use a sample of investigated cases, or reports that arrived much later, for the
 same check.
+
+## Day 3 (Wed 30 Dec 2026): SQL deep-dive, a point-in-time feature mart and the baselines
+
+### What I did
+- Wrote the feature layer as four SQL files in `sql/`, run on DuckDB by `src/features.py`: account links with the time each became
+  known, a payment feature mart (503,966 outgoing payments x 24 features), linked groups with a recursive CTE, and the two legacy
+  baselines scored as VDR@25.
+- Built every payment feature from a per-account event stream (`UNION ALL` of payments, logins, wrong PINs, complaints, new links and
+  freezes) and named windows whose `RANGE` frame ends `INTERVAL 1 MICROSECOND PRECEDING`, with `FILTER` to pick the event kind and
+  `count(DISTINCT sender) OVER` for distinct senders.
+- Wrote a leakage test: `connect(cutoff)` hides every row born after a date, the same SQL runs, and every feature of every earlier
+  payment is compared with the full build. 0 of 12,438,990 cells changed on two cut-offs; two deliberately leaky columns did change.
+- Found and fixed a snapshot problem the day-2 EDA had missed (payees "signing up" after being paid) and corrected the day-2 figure.
+- Built a feature catalog with definitions, fills and single-feature AUC, and scored the legacy queue as operated, cleaned, and a
+  perfect ranker on the train window and October.
+
+### Key concepts
+- **Event streams make "as of" uniform.** Instead of a different join for each source (logins, PIN failures, complaints), every event
+  is a row in one stream per account, and one strict window frame answers "what had happened to this account before this moment".
+  Unioned events with a null `txn_id` never become output rows, they only feed the windows.
+- **Frame bounds decide leakage.** `CURRENT ROW` includes other rows with the same timestamp; `FOLLOWING` and whole-partition
+  aggregates read the future. Ending the frame at 1 microsecond before the row excludes the payment itself and its ties.
+- **When a whole-partition aggregate is safe.** `min(ts)` of an account's activity is the first sighting; if it is before the payment
+  it is also the first sighting among earlier rows, so no future row can change it. `count(*)` or `max` over the partition is not safe.
+- **A leakage test that can fail.** Rebuild on data as it existed at a cut-off and compare earlier rows. Then run the same test on a
+  column that is leaky on purpose. A test that has never failed has not been shown to work.
+- **What the cut-off test cannot catch.** It hides rows born later; it cannot see a value that was edited later in the source. The
+  accounts snapshot did exactly that: 4,327 accounts have a `signup_ts` after payments they received.
+- **Recompute a published number when a definition changes.** Day 2's "payee under 60 days" counted negative ages as young. With age
+  from first sighting the share of P2P payments fell from 21.9% to 18.4% and the rate ratio rose from 44x to 54x. The README says so.
+- **Connected components in SQL.** A recursive CTE that walks links with `UNION` (which drops rows already found) stops when nothing
+  new is reachable; the group id is the smallest account id reached. I checked the partition against networkx.
+- **AUC is for sorting columns, not for judging rare flags.** Wrong PIN is 98% precise when it fires but has AUC 0.56, because it
+  fires on so few payments. Rare yes/no signals are judged on precision and volume.
+- **A ceiling tells you what limits the team.** A perfect ranker at 25 a day catches 100% of October's labelled fraud money because
+  labelled fraud is about 10 payments a day. The gap from 75.5% to 100% is ranking, not headcount.
+- **`QUALIFY` for "top N per group".** `QUALIFY row_number() OVER (PARTITION BY day ORDER BY amount DESC, txn_id) <= 25` keeps each
+  day's queue in one statement; `txn_id` as the tie-breaker makes the result deterministic.
+
+### Interview Q&A
+
+**Q: How do you build features that are guaranteed not to use the future?**
+A: Every feature is a window over the account's own event stream, with a frame that ends just before the payment's timestamp, and
+other sources (logins, complaints, links, freezes) are unioned into that stream with the time they became known. Then I prove it:
+rebuild the whole mart on data cut at a past date and compare every feature of every earlier payment. Here 12.4 million cells were
+identical on two cut-offs.
+
+**Q: How do you know your leakage test works?**
+A: I run it on columns that leak on purpose. A payee's receipts in a 7-day window centred on the payment, and the payee's complaints
+counted with no time filter, both changed on hundreds of payments when the data was cut. If the test had passed them, it would have
+been useless.
+
+**Q: Your leakage test passed. Can there still be leakage?**
+A: Yes, through values that were overwritten later rather than rows that were added. The accounts table is a snapshot, and 4,327
+accounts have a signup date after they had already received payments. A cut-off test does not see that. The defence is to use
+history tables or event logs where they exist, and to measure age from the first time the account was actually seen.
+
+**Q: You found a mistake in yesterday's analysis. What do you do?**
+A: Quantify it, fix it, and say so where the number was published. Day 2 counted payments to accounts with a later signup date as
+going to young payees. The corrected figures are 18.4% of P2P payments instead of 21.9%, and a 54x rate ratio instead of 44x. The
+conclusion held and got stronger, but the README now shows both numbers and why.
+
+**Q: How would you find groups of linked accounts in SQL?**
+A: Build pairs of accounts sharing a device, address or payout account, each with the time both sides were seen. Then a recursive CTE
+computes reachability: start each account at itself, follow links, union away duplicates, and take the smallest reachable id as the
+group. On 30 Sep there were 595 groups; groups of five or more were rings, and every unfrozen account in a group with a frozen mule
+turned out to be a mule.
+
+**Q: What baseline would you compare a fraud model against?**
+A: Two: the current system as it actually ran, and the cheapest possible improvement to it. Here the legacy rules as operated caught
+57.2% of October's fraud money at 25 reviews a day. The same alerts without QA accounts, ranked by amount, caught 75.5%. A model has
+to beat 75.5%, not 57.2%, or the honest recommendation is the free fix.
+
+**Q: Why is the perfect-ranker ceiling useful?**
+A: It shows whether the constraint is people or ranking. Labelled fraud is about 10 payments a day, so 25 reviews are enough to catch
+all of it if they are the right 25. Of the money the cleaned queue misses in October, 14.8% never raised an alert and 9.7% was alerted
+but ranked below 25, so the gain has to come from scoring all payments, not from more analysts or re-ordering the alerts.
