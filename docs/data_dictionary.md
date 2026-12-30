@@ -41,6 +41,20 @@ bank withdrawals 40,001 (Rs 19.35 cr). 18,020 attempts failed, 231 of them on a 
 - `eda_signals.csv`: for 11 yes/no signals on train-window payments: payments a day, labelled fraud, precision with a 95% Wilson
   interval, lift over the base rate and share of labelled fraud money covered (from `notebooks/02_eda.ipynb`).
 
+- `feature_catalog.csv`: the 24 features of the payment mart: group, definition, missing share, fill value for models, medians for
+  labelled fraud vs other, and single-feature AUC on train-window P2P payments (from `notebooks/03_feature_mart.ipynb`).
+- `baselines.csv`: VDR@25, precision, reviews a day and money caught for the legacy queue as operated, cleaned, and a perfect
+  ranker, on the train window (labels as of 30 Sep) and October (labels as of 28 Dec).
+- `payment_features.parquet` (regenerated, not committed): 503,966 successful outgoing payments, 1 Jun to 27 Dec. Every feature
+  uses only events strictly before the payment (`sql/20_payment_features.sql`). `payee_signup_later` is a data-quality flag that
+  reads the snapshot and must not be used as a feature.
+- `account_pairs.parquet` (regenerated, not committed): 4,327 linked pairs of customer accounts, with the link types and
+  `valid_from`, the moment both sides of the shared device, address or payout account had been seen.
+
+**Known problem found on day 3:** the accounts extract is a snapshot. For 4,327 accounts `signup_ts` is later than P2P payments they
+received (14,508 payments, up to 202 days earlier). Account age in the mart is therefore measured from the account's first sighting:
+the earlier of its signup and its first payment, receipt or login.
+
 ## Answer key (`data/truth/`, regenerated; never read by `clean.py`)
 - `txn_truth.csv`: `is_fraud`, `typology` (`genuine`, `scam_payment`, `ato_payment`, `mule_layering`, `mule_cashout`, `mule_camouflage`, `internal_test`), `ring_id`, `incident_id`, the real device id.
 - `account_truth.csv`: role (`genuine`, `scam_victim`, `ato_victim`, `mule`, `internal_test`) and ring.
