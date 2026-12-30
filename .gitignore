@@ -4,3 +4,4 @@ data/clean/*.parquet
 __pycache__/
 .ipynb_checkpoints/
 *.pyc
+data/mart/*.parquet
