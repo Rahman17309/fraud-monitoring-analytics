@@ -5,8 +5,9 @@ and the money leaves through mule accounts that cash out within hours. Its five-
 analysts can read, so whether an alert is reviewed depends on what time it fired. This project rebuilds monitoring around that
 constraint: rules, anomaly detection and a network of linked accounts, judged by how much fraud money 25 reviews a day can catch.
 
-> **Status: in progress, day 2 of 7 (28 Dec 2026 to 3 Jan 2027).** Done: data, cleaning, validation, the monitoring design and
-> exploratory analysis of the train window. No rule or model has been built yet. Next: a point-in-time feature mart in SQL.
+> **Status: in progress, day 3 of 7 (28 Dec 2026 to 3 Jan 2027).** Done: data, cleaning, validation, the monitoring design,
+> exploratory analysis, a point-in-time feature mart in SQL with a leakage test, and the two legacy baselines scored. No model has
+> been built yet. Next: a payment score and an account score, chosen on October.
 
 ## The business questions
 1. **Fraud operations:** which 25 payments should the analysts review each day to stop the most fraud money?
@@ -64,7 +65,7 @@ All figures from [`notebooks/02_eda.ipynb`](notebooks/02_eda.ipynb).
 | Median amount: labelled fraud / other P2P / rejected disputes | Rs 10,950 / Rs 783 / Rs 906 |
 | P2P payments of Rs 5,000 or more | 109 a day, **96%** of P2P fraud money |
 | Midnight to 5 am | 1.7% of payments, 20.6% of labelled fraud (50.0 vs 3.4 per 1,000) |
-| Payee account under 60 days old | 21.9% of P2P payments, **92.5%** of labelled P2P fraud (**44x** the rate of older payees) |
+| Payee account under 60 days old | 21.9% of P2P payments, **92.5%** of labelled P2P fraud (**44x** the rate of older payees). *Corrected on day 3: 18.4%, 92.4% and **54x** (see below)* |
 | Payee received 5-9 payments in the previous 7 days | 58.8% of such payments are labelled fraud |
 | Precise signals (wrong PIN, security event, burst, payee fan-in) | each fires **1 to 5 times a day** at 61% to 98% precision, covering 8% to 37% of fraud money |
 | Frozen mules: median hours from receiving to the next bank withdrawal | **6.7 h**, against 544 h for other receiving accounts |
@@ -98,6 +99,46 @@ is for those.
 over-represents takeovers (30.0% of labelled fraud payments against 25.9% of all). Each signal's coverage of all fraud money is
 within 4 points of its coverage of labelled fraud money, so the conclusions above hold for unreported fraud too.
 
+## What the SQL deep-dive built on day 3
+
+All figures from [`notebooks/03_feature_mart.ipynb`](notebooks/03_feature_mart.ipynb); the SQL is in [`sql/`](sql).
+
+| Result | Number |
+|---|---|
+| Feature mart | 503,966 outgoing payments (1 Jun to 27 Dec) x 24 features, rebuilt from the clean tables in about 4 s |
+| Leakage test: mart rebuilt on data cut at 1 Aug and at 1 Oct | **0 of 12,438,990** cells differ; two deliberately leaky controls differ on 142 to 463 payments each |
+| P2P payments to a payee whose `signup_ts` is later than the payment | **14,508**, to 4,327 accounts (14.9% of train-window P2P; signup a median 77 days later) |
+| Strongest single features (AUC, train-window P2P) | amount 0.91, **payee linked accounts 0.90** (new: needs the link table), payee age 0.12 (low = fraud) |
+| Linked groups on 30 Sep (recursive CTE, same partition as networkx) | 595 groups; 38 of 5+ accounts, 71% of which already contain a frozen mule |
+| Unfrozen accounts in a group with a frozen mule (answer key) | 39, **all 39 mules**; in groups with no frozen mule 0.4% are |
+| VDR@25 on October: legacy as operated / cleaned / perfect ranker | **57.2% / 75.5% / 100%** (train: 55.7% / 69.3% / 99.9%) |
+| October fraud money the cleaned queue misses | 14.8% on payments no rule fired on, 9.7% alerted but ranked below 25 |
+
+![Baselines](images/03_baselines.png)
+
+**The bar a model must clear.** Removing QA accounts and ranking the same alerts by amount lifts the money caught in October from
+57.2% to 75.5%, with no new rule: that is the cleaned baseline from the monitoring plan, and Thursday's score has to beat it.
+Labelled fraud runs at about 10 payments a day, fewer than 25 reviews, so a perfect ranker catches everything: this team is limited by
+ranking, not by headcount. The larger part of what the cleaned queue misses never raised an alert, so only a score over all payments
+can reach it.
+
+![Feature AUC](images/03_feature_auc.png)
+
+**Features that cannot see the future, and the proof.** Every feature is a SQL window over a per-account stream of events
+(payments, logins, wrong PINs, complaints, links, freezes) with a frame that ends one microsecond before the payment. The test hides
+every row born after a cut-off, rebuilds, and compares all 30 columns for every earlier payment: nothing moves. The same test run on
+a payee complaint count without a time filter catches it, so the test can fail.
+
+**A correction to day 2.** The accounts extract is a snapshot, and 4,327 accounts have a `signup_ts` later than payments they had
+already received. Day 2 counted those payments as going to young payees. Measured as days since the account was first seen, payees
+under 60 days receive 18.4% of P2P payments (not 21.9%) and still 92.4% of labelled P2P fraud, so the rate ratio is 54x, not 44x.
+
+![Link groups](images/03_link_groups.png)
+
+**Rings show up as groups.** Accounts sharing a device, address or payout account form pairs and small groups (households) and a
+tail of groups of five or more (rings). Every unfrozen account that sits in a group with an already-frozen mule is a mule
+(answer key): a short list investigators could work today without a model.
+
 ## Method
 - **Data:** a seeded generator (`src/generate_data.py`) writes 8 raw extracts and an answer key. Synthetic data was a choice: real
   fraud labels cannot tell you what was never reported, so a real dataset could not show what a monitoring system misses.
@@ -109,6 +150,9 @@ within 4 points of its coverage of labelled fraud money, so the conclusions abov
 - **Exploration:** `notebooks/02_eda.ipynb`, train window only. Signals are computed in DuckDB SQL as of each payment's timestamp
   (window frames that end before the current row, ASOF joins); rates carry 95% Wilson intervals; the signal table is in
   `data/mart/eda_signals.csv`.
+- **Feature mart (SQL):** `src/features.py` runs `sql/10_account_links.sql` and `sql/20_payment_features.sql` on DuckDB. Every
+  feature looks strictly backwards; `notebooks/03_feature_mart.ipynb` proves it by rebuilding on data cut at two past dates.
+  Linked groups come from a recursive CTE (`sql/30_link_components.sql`); baselines from `sql/40_baselines.sql`.
 
 ## Limits
 - The data is synthetic. Findings about the method carry over; the rupee figures describe a fictional company.
@@ -119,16 +163,18 @@ within 4 points of its coverage of labelled fraud money, so the conclusions abov
 ## Run it
 ```bash
 pip install -r requirements.txt
-./run_all.sh        # about 30 seconds
+./run_all.sh        # about a minute
 ```
 
 ## Repository
 ```
-src/         generate_data.py, clean.py, build_notebooks.py, run_notebooks.py
-notebooks/   01_data_quality.ipynb, 02_eda.ipynb (executed)
+src/         generate_data.py, clean.py, features.py, build_notebooks.py, run_notebooks.py
+sql/         10_account_links, 20_payment_features, 30_link_components, 40_baselines
+notebooks/   01_data_quality.ipynb, 02_eda.ipynb, 03_feature_mart.ipynb (executed)
 docs/        data_dictionary.md, monitoring_plan.md
 data/clean/  dq_log.csv, validation.json (row-level parquet files are regenerated)
-data/mart/   daily_channel.csv, ledger_tie.csv, eda_signals.csv
+data/mart/   daily_channel.csv, ledger_tie.csv, eda_signals.csv, feature_catalog.csv, baselines.csv
+             (payment_features.parquet and account_pairs.parquet are regenerated)
 images/      charts
 LEARNING.md  what I did each day, concepts, interview Q&A
 ```
