@@ -51,6 +51,22 @@ bank withdrawals 40,001 (Rs 19.35 cr). 18,020 attempts failed, 231 of them on a 
 - `account_pairs.parquet` (regenerated, not committed): 4,327 linked pairs of customer accounts, with the link types and
   `valid_from`, the moment both sides of the shared device, address or payout account had been seen.
 
+- `account_snapshot` (built in memory by `sql/50_account_snapshot.sql` for one Monday at a time, not stored): one row per customer
+  account that is not frozen and received a P2P payment in the 30 days before the snapshot. Features from events before the snapshot:
+  age since first seen, receipts and senders over 7 and 30 days, largest receipt, share of receipts withdrawn to a bank or paid on,
+  median hours from a receipt to the next outflow (ASOF join; none: 720), share of receipts followed by an outflow within 24 h,
+  complaints already filed about its receipts, linked accounts, linked accounts frozen as mules, linked group size and frozen
+  members of the group. Outcome (label only): `frozen_in_window`, frozen as a mule within the next 28 days.
+- `scorecard_points.csv`: the 11 scorecard flags, how often each fires on the train window, fraud rate with and without it, log2 odds
+  ratio and points (from `notebooks/04_scoring.ipynb`).
+- `validation_capacity_curve.csv`: share of October's labelled fraud money caught at 1 to 25 reviews a day, for the four candidate
+  payment scores and the cleaned legacy queue.
+- `payment_method_scores.csv`: VDR@25, precision and fraud caught on October for every candidate and baseline, and on the test
+  window (1 Nov to 6 Dec) for the chosen scorecard and the baselines only.
+- `test_weekly.csv`: test-window VDR@25 week by week, scorecard against the cleaned legacy queue.
+- `mule_queue_scores.csv`: the chosen account queue on October and on the November test: accounts opened, frozen within 28 days,
+  frozen per 10 opened with a Wilson interval, median days before the actual freeze.
+
 **Known problem found on day 3:** the accounts extract is a snapshot. For 4,327 accounts `signup_ts` is later than P2P payments they
 received (14,508 payments, up to 202 days earlier). Account age in the mart is therefore measured from the account's first sighting:
 the earlier of its signup and its first payment, receipt or login.

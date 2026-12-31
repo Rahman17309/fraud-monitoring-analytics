@@ -64,3 +64,9 @@ For the test, the chosen method is refitted on payments up to 10 Oct with labels
 ## Decision rule
 A method replaces the cleaned legacy queue if, on the validation month, it catches more confirmed-fraud money at 25 reviews a day,
 and does so in at least 4 of the 5 full test weeks (2 Nov to 6 Dec). If two methods are within 2 points of VDR@25 on validation, the simpler one is chosen.
+
+## Added on day 4 (31 Dec), before the account queue was scored on the test
+The plan above did not fix how the account queue is chosen. Day 4 set it: investigators open 10 accounts a week; candidates are
+scored on the October Mondays (5 to 26 Oct) by accounts frozen as mules within 28 days per 10 opened; within 1 per 10 the simpler
+method wins; the test is the November Mondays (2 to 30 Nov) with the chosen method refitted on snapshots up to 28 Sep. Because this
+rule was written after the candidates had been built, the account result is reported as weaker evidence than the payment result.
