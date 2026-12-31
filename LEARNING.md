@@ -227,3 +227,77 @@ to beat 75.5%, not 57.2%, or the honest recommendation is the free fix.
 A: It shows whether the constraint is people or ranking. Labelled fraud is about 10 payments a day, so 25 reviews are enough to catch
 all of it if they are the right 25. Of the money the cleaned queue misses in October, 14.8% never raised an alert and 9.7% was alerted
 but ranked below 25, so the gain has to come from scoring all payments, not from more analysts or re-ordering the alerts.
+
+## Day 4 (Thu 31 Dec 2026): the payment score and the mule queue, chosen on October, tested once
+
+### What I did
+- Wrote `src/models.py` with four candidate payment scores: an 11-flag scorecard whose points are the log2 odds ratio of each flag on
+  the train window, logistic regression and gradient boosting ranked by expected fraud money (probability x amount), and an
+  isolation forest that uses no labels.
+- Scored all four on October against the two legacy queues, tied the cleaned legacy queue out between SQL and Python (0.7549 both),
+  and applied the decision rule from day 1 in code: the scorecard (99.4%) is within 2 points of the best (100%) and is the simplest.
+- Checked the gain with a day-level bootstrap (+24.1 points over the cleaned legacy queue, 95% interval +16.3 to +33.9) and drew the
+  capacity curve from 1 to 25 reviews a day, which shows where the methods really differ.
+- Refitted the scorecard on data to 10 Oct with labels as of 31 Oct and scored the test (1 Nov to 6 Dec) once: 97.9% against 63.6%,
+  winning 4 of 5 full weeks with the fifth a tie. Only the chosen method was scored on the test.
+- Built `sql/50_account_snapshot.sql`, a weekly as-of snapshot of accounts that received money (pass-through hours with an ASOF join,
+  links, frozen members of the linked group) with a 28-day freeze outcome, and compared three mule queues at 10 accounts a week.
+- Used the answer key, in marked cells only, to show what the labels cannot: the scorecard catches mule layering nobody reported,
+  and the mule model mostly finds the mules investigators were going to freeze anyway.
+
+### Key concepts
+- **Rank by expected money, not probability.** The metric is fraud money caught, so a 30% chance on Rs 50,000 should come before a 60%
+  chance on Rs 500. Supervised scores were ranked by probability x amount; the scorecard breaks point ties by amount.
+- **A scorecard from log-odds.** Each flag's points are log2 of its odds ratio (with 0.5 smoothing), rounded. Correlated flags are
+  double-counted, so the points rank rather than measure; the check is that the fraud rate rises with every band on new data.
+- **Metric saturation.** When positives per day are fewer than the capacity, VDR@k at that k tops out near 100% for any decent
+  ranker and stops separating methods. A pre-registered tie-break (the simpler wins) handles it; a capacity curve shows what was lost.
+- **Choose once, test once.** The test is scored for the chosen method only, after the choice is fixed in code. Scoring every
+  candidate on the test and reporting the best would turn the test into a second validation set.
+- **Refit before the test the way you would before go-live.** The test model sees payments to 10 Oct and labels as of 31 Oct: what a
+  team going live on 1 Nov would have, with the 21-day maturity gap applied to training too.
+- **Bootstrap by day, not by payment.** Payments on the same day share fraud waves and capacity, so they are not independent.
+  Resampling whole days keeps that structure in the interval.
+- **Unsupervised is a fallback, not a winner.** The isolation forest beats the legacy rules (90.1%) without a single label, which is
+  useful on day one of a new product, but every supervised method beats it once labels exist.
+- **Label bias in account models.** When the label is "investigators froze it", the model learns what investigators already find.
+  Reserving some capacity for leads the model does not rank (here the linked rule) is how the training data gets new kinds of mule.
+- **ASOF joins for "time to next event".** `recv ASOF LEFT JOIN sent ON account AND sent.ts > recv.ts` finds the first outflow after
+  each receipt in one pass, which gives pass-through hours without a correlated subquery.
+
+### Interview Q&A
+
+**Q: Three models scored 99% to 100% on validation. How did you choose?**
+A: By the rule I wrote before building any of them: the best method wins unless a simpler one is within 2 points, and then the
+simpler one wins. The scorecard was 0.6 points behind, so it won. I also showed the cost of that choice: with only 5 reviews a day,
+boosting would catch 75.5% of the money and the scorecard 54.4%. If the team shrinks, that is the moment to revisit it.
+
+**Q: Why would you ship a scorecard when gradient boosting is slightly better?**
+A: Because at this capacity the difference is under a point of fraud money, and the scorecard tells the analyst why each payment is in
+the queue: "wrong PIN in the last hour, payee already has a complaint". It is also easy to audit, to explain to a regulator, and to
+change by hand when a new scam pattern appears. The capacity curve says when that trade stops being worth it.
+
+**Q: How do you know the improvement is real and not noise?**
+A: Two ways. A day-level bootstrap on October puts the gain over the cleaned legacy queue at +24.1 points with a 95% interval from
++16.3 to +33.9, so it is far from zero. And the test, scored once after the choice, shows 97.9% against 63.6% with wins in 4 of 5 full
+weeks; the fifth was a tie at 100% in a quiet week.
+
+**Q: Why rank by probability times amount?**
+A: The team's goal is money stopped per review, not fraud cases found. Multiplying by the amount turns a probability into expected
+fraud money, which is exactly what the metric adds up. For the scorecard the same idea is a tie-break by amount within a points level.
+
+**Q: Your labels are victim reports. What fraud can your model never learn?**
+A: Fraud with no victim to report it, mainly mule cash-outs and mule-to-mule transfers. In the test window those were 40.5% of all
+fraud money in the answer key. The scorecard still caught 96.5% of the layering money because its payee signals describe the
+receiving account, but only 16.9% of the cash-outs. That is why there is a separate account queue.
+
+**Q: Your mule model beats the rule on its own label. Why not just use it?**
+A: Because the label is the investigators' freeze, so the model is rewarded for copying them. On October both queues contained 19
+real mules, but 11 of the rule's had not been frozen within 28 days against 1 of the model's. The model saves investigators time on
+mules they would find anyway, about 2.3 days earlier in the November test; the rule finds the ones they miss. I would run the model
+and keep a few slots each week for rule leads, so the next model learns from new kinds of mule.
+
+**Q: What would make you distrust these results?**
+A: Three things. The data is generated, so the signals are cleaner than a real fraud team would see. Fraudsters adapt to whatever is
+deployed, which a static test cannot show. And the account decision rule was written after the candidates were built, so the
+November account result is weaker evidence than the payment test, which followed a rule fixed on day 1.
