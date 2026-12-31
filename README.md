@@ -5,9 +5,10 @@ and the money leaves through mule accounts that cash out within hours. Its five-
 analysts can read, so whether an alert is reviewed depends on what time it fired. This project rebuilds monitoring around that
 constraint: rules, anomaly detection and a network of linked accounts, judged by how much fraud money 25 reviews a day can catch.
 
-> **Status: in progress, day 3 of 7 (28 Dec 2026 to 3 Jan 2027).** Done: data, cleaning, validation, the monitoring design,
-> exploratory analysis, a point-in-time feature mart in SQL with a leakage test, and the two legacy baselines scored. No model has
-> been built yet. Next: a payment score and an account score, chosen on October.
+> **Status: in progress, day 4 of 7 (28 Dec 2026 to 3 Jan 2027).** Done: data, cleaning, validation, the monitoring design,
+> exploratory analysis, a point-in-time feature mart with a leakage test, the legacy baselines, and today the two scores: a payment
+> scorecard that replaces the legacy queue (chosen on October, tested once on November) and a weekly mule queue. Next: the
+> investigation-board dashboard.
 
 ## The business questions
 1. **Fraud operations:** which 25 payments should the analysts review each day to stop the most fraud money?
@@ -139,6 +140,63 @@ under 60 days receive 18.4% of P2P payments (not 21.9%) and still 92.4% of label
 tail of groups of five or more (rings). Every unfrozen account that sits in a group with an already-frozen mule is a mule
 (answer key): a short list investigators could work today without a model.
 
+## What the scoring found on day 4
+
+All figures from [`notebooks/04_scoring.ipynb`](notebooks/04_scoring.ipynb); the methods are in [`src/models.py`](src/models.py).
+Choice on October (labels as of 28 Dec), then the test (1 Nov to 6 Dec) scored once with the chosen method refitted on data to 10 Oct.
+
+| Result | Number |
+|---|---|
+| October, fraud money caught at 25 reviews a day: scorecard / logistic / gradient boosting / isolation forest (no labels) | **99.4%** / 100% / 100% / 90.1% |
+| The same for the legacy queue as operated / cleaned (SQL and Python tie out at 0.7549) | 57.2% / 75.5% |
+| Chosen by the plan's rule (simplest within 2 points of the best) | **the 11-flag scorecard** |
+| Scorecard minus cleaned legacy, October, day-level bootstrap | +24.1 points (95% interval +16.3 to +33.9) |
+| Reviews a day needed to match the cleaned legacy queue's 25: boosting / logistic / scorecard / isolation forest | 5 / 6 / **9** / 12 |
+| **Test, scored once:** scorecard / cleaned legacy / as operated | **97.9%** / 63.6% / 45.3%; precision 26.3% vs 13.3% |
+| Full test weeks the scorecard wins | **4 of 5** (the fifth a tie at 100%), so it replaces the legacy queue |
+| Answer key, test: share of all fraud money in the queue, scorecard / cleaned legacy | 71.8% / 48.4% |
+| Answer key, test: mule-to-mule layering / mule cash-outs in the scorecard's queue | 96.5% / **16.9%** (never labelled) |
+| Mule queue, 10 accounts a week: frozen mules per 10 opened, October, logistic / linked rule | **4.5** / 2.0 |
+| Mule queue, November test (logistic) | 3.4 per 10 (95% interval 2.2 to 4.8), a median 2.3 days before the actual freeze |
+| Answer key, November: real mules investigators had not frozen within 28 days, logistic / linked rule | 4 of 21 / **9 of 25** |
+
+![Capacity curve](images/04_capacity_curve.png)
+
+**Every supervised score clears the bar, so the simplest one wins.** October has about six labelled frauds a day and the queue has
+25 slots, so logistic regression and boosting both catch 100% of the money and the scorecard 99.4%. The rule written on day 1 says a
+method within 2 points of the best loses to a simpler one, and the scorecard is the simplest. The curve shows what the headline hides:
+with a short queue the models are much better (at 5 reviews a day boosting catches 75.5%, the scorecard 54.4%). That matters if the
+team shrinks or fraud grows, and it is the case for revisiting the choice later. The isolation forest, with no labels, still beats the
+legacy rules but trails every supervised method.
+
+![Scorecard](images/04_scorecard.png)
+
+**A reviewer can read every alert.** Each flag's points are the log2 odds ratio from the train window: a wrong PIN in the previous
+hour is worth 13, a payee that already has a complaint 9, a large amount 5. On October the fraud rate rises with every band: no
+labelled fraud below 10 points, 6.1% at 10 to 19, 59.1% at 20 to 29 and 68.3% at 30 or more, where 6 payments a day carry 75.6% of the
+fraud money.
+
+![Test weeks](images/04_test_weekly.png)
+
+**The test agrees.** Refitted on data to 10 Oct (one flag moved by a point) and scored once on 2 Nov to 6 Dec, the scorecard catches
+97.9% of labelled fraud money against 63.6% for the cleaned legacy queue. It wins four full weeks and ties the fifth, a quiet week with
+Rs 1.1 lakh of fraud that both queues caught in full. Both conditions of the decision rule hold, so it replaces the legacy queue.
+
+**What the labels do not show (answer key).** Victims never report mule-to-mule transfers, yet the scorecard's queue holds 96.5% of
+that money, because the payee signals (linked accounts, fan-in, earlier complaints) describe the mule, not the victim. It holds only
+16.9% of mule cash-outs to banks. Cash-outs and layering together are 40.5% of all fraud money in the test window, which is why the
+second decision exists.
+
+![Mule queue](images/04_mule_queue.png)
+
+**The mule model learns the investigators' habits.** The account label is a freeze, so a model trained on it ranks the accounts
+investigators were already going to freeze: on October logistic regression finds 4.5 frozen mules per 10 opened against 2.0 for the
+linked rule, and on the November test 3.4 per 10, a median 2.3 days before the real freeze. The answer key shows the other side: on
+October both queues contain 19 real mules, but 11 of the rule's had not been frozen within 28 days against 1 of the model's. The
+plan's rule picks the model; the recommendation on Saturday will be to keep some weekly slots for the rule's leads, so that the
+freezes the model learns from stop being only the ones investigators already find. The account rule was written on day 4, after the
+candidates were built (see the plan), so this result is weaker evidence than the payment test.
+
 ## Method
 - **Data:** a seeded generator (`src/generate_data.py`) writes 8 raw extracts and an answer key. Synthetic data was a choice: real
   fraud labels cannot tell you what was never reported, so a real dataset could not show what a monitoring system misses.
@@ -153,6 +211,10 @@ tail of groups of five or more (rings). Every unfrozen account that sits in a gr
 - **Feature mart (SQL):** `src/features.py` runs `sql/10_account_links.sql` and `sql/20_payment_features.sql` on DuckDB. Every
   feature looks strictly backwards; `notebooks/03_feature_mart.ipynb` proves it by rebuilding on data cut at two past dates.
   Linked groups come from a recursive CTE (`sql/30_link_components.sql`); baselines from `sql/40_baselines.sql`.
+- **Scoring:** `src/models.py`, used by `notebooks/04_scoring.ipynb`. Payments: four candidates (scorecard with points from train
+  log-odds, logistic regression and gradient boosting ranked by expected fraud money, isolation forest), chosen on October by VDR@25
+  with the plan's simplicity rule, a day-level bootstrap for the gain, and one test on 1 Nov to 6 Dec. Accounts: weekly snapshots from
+  `sql/50_account_snapshot.sql` (as-of features, a 28-day freeze outcome), 10 accounts opened a week, three candidates.
 
 ## Limits
 - The data is synthetic. Findings about the method carry over; the rupee figures describe a fictional company.
@@ -168,12 +230,13 @@ pip install -r requirements.txt
 
 ## Repository
 ```
-src/         generate_data.py, clean.py, features.py, build_notebooks.py, run_notebooks.py
-sql/         10_account_links, 20_payment_features, 30_link_components, 40_baselines
-notebooks/   01_data_quality.ipynb, 02_eda.ipynb, 03_feature_mart.ipynb (executed)
+src/         generate_data.py, clean.py, features.py, models.py, build_notebooks.py, run_notebooks.py
+sql/         10_account_links, 20_payment_features, 30_link_components, 40_baselines, 50_account_snapshot
+notebooks/   01_data_quality.ipynb, 02_eda.ipynb, 03_feature_mart.ipynb, 04_scoring.ipynb (executed)
 docs/        data_dictionary.md, monitoring_plan.md
 data/clean/  dq_log.csv, validation.json (row-level parquet files are regenerated)
-data/mart/   daily_channel.csv, ledger_tie.csv, eda_signals.csv, feature_catalog.csv, baselines.csv
+data/mart/   daily_channel.csv, ledger_tie.csv, eda_signals.csv, feature_catalog.csv, baselines.csv,
+             scorecard_points.csv, validation_capacity_curve.csv, payment_method_scores.csv, test_weekly.csv, mule_queue_scores.csv
              (payment_features.parquet and account_pairs.parquet are regenerated)
 images/      charts
 LEARNING.md  what I did each day, concepts, interview Q&A
