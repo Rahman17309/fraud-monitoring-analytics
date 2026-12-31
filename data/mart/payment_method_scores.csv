@@ -1,0 +1,11 @@
+method,vdr_at_25,precision_at_25,fraud_caught,window
+legacy_as_operated,0.5725,0.1446,81.0,validation
+legacy_cleaned,0.7549,0.1467,98.0,validation
+scorecard,0.9935,0.231,179.0,validation
+logistic,1.0,0.2348,182.0,validation
+isolation_forest,0.9012,0.2026,157.0,validation
+gradient_boosting,1.0,0.2348,182.0,validation
+legacy_as_operated,0.4527,0.1535,,test
+legacy_cleaned,0.6364,0.1327,,test
+scorecard,0.9795,0.2633,,test
+ceiling,1.0,1.0,,test

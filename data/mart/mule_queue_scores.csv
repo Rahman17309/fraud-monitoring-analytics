@@ -1,0 +1,6 @@
+,validation,test
+opened,40,50
+frozen_within_28d,18,17
+per_10,4.5,3.4
+per_10_ci95,3.1-6.0,2.2-4.8
+median_days_before_freeze,6.3,2.3

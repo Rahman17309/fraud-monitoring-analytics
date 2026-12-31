@@ -963,7 +963,362 @@ fig.savefig(IMG / "03_baselines.png"); plt.show()"""),
 * **Leads for investigators, today.** Unfrozen accounts in a linked group with a frozen mule are a short list that needs no model."""),
 ]
 
-NOTEBOOKS = {"01_data_quality": NB01, "02_eda": NB02, "03_feature_mart": NB03}
+NB04 = [
+    ("md", """\
+# 04 · Core method: a payment score and a mule score, chosen on October, tested once on November
+
+**Question:** which 25 payments should the analysts review each day, and which accounts should investigators open each week, so
+that the most fraud money is stopped? Day 3 set the bar: the cleaned legacy queue (same five rules, QA accounts removed, ranked by
+amount) catches **75.5%** of October's labelled fraud money at 25 reviews a day.
+
+**Fixed before this notebook, in `docs/monitoring_plan.md`:** train on payments 1 Jun to 9 Sep with labels as known on 30 Sep;
+choose on October (labels as of 28 Dec); a method replaces the cleaned queue if it catches more fraud money at 25 a day on October
+**and** wins in at least 4 of the 5 full test weeks (2 Nov to 6 Dec); within 2 points, the simpler method wins. The test is scored
+once, after the choice, with the chosen method refitted on payments up to 10 Oct and labels as of 31 Oct.
+
+The answer key is read only in cells marked **ANSWER KEY**."""),
+    ("code", SETUP + '''\
+import sys
+sys.path.insert(0, str(ROOT / "src"))
+import features as F
+import models as M
+TRAIN_END, TRAIN_ASOF = "2026-09-10", "2026-09-30"
+VAL_START, VAL_END, MATURE = "2026-10-01", "2026-11-01", "2026-12-28"
+REFIT_END, REFIT_ASOF = "2026-10-10", "2026-10-31"
+TEST_START, TEST_END = "2026-11-01", "2026-12-07"
+SIMPLICITY = ["scorecard", "logistic", "isolation_forest", "gradient_boosting"]     # simplest first, fixed before scoring
+
+def wilson(k, n, z=1.96):
+    """95% Wilson interval for a proportion (stable when k is small)."""
+    if n == 0:
+        return (np.nan, np.nan)
+    p = k / n; d = 1 + z * z / n
+    c = (p + z * z / (2 * n)) / d; h = z * np.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / d
+    return (c - h, c + h)
+
+fcon = F.connect()
+F.build(fcon)
+pf = fcon.sql("SELECT * FROM payment_features ORDER BY ts, txn_id").df()
+labels = sql("SELECT txn_id, first_reported_ts FROM txn_labels WHERE outcome = 'CONFIRMED'")
+y_asof = lambda asof: pf["txn_id"].isin(labels.loc[labels["first_reported_ts"] < asof, "txn_id"])
+win = lambda a, b: (pf["ts"] >= a) & (pf["ts"] < b)
+tr, va = pf[pf["ts"] < TRAIN_END], pf[win(VAL_START, VAL_END)]
+y_tr, y_va = y_asof(TRAIN_ASOF)[tr.index], y_asof(MATURE)[va.index]
+print(f"train: {len(tr):,} payments, {y_tr.sum():,} labelled fraud ({y_tr.mean():.2%})")
+print(f"validation (October): {len(va):,} payments, {y_va.sum():,} labelled fraud, {y_va.sum() / 31:.1f} a day, "
+      f"Rs {va.loc[y_va, 'amount'].sum() / 1e5:.1f} lakh")'''),
+    ("md", """\
+## 1. Four candidate payment scores, scored on October
+
+| Method | What it is | Ranks by |
+|---|---|---|
+| **Scorecard** | the day-2 signals as 11 yes/no flags; points = log2 of each flag's odds ratio on the train window | points, then amount |
+| **Logistic regression** | 24 mart features, log-scaled, missing indicators | probability x amount (expected fraud money) |
+| **Isolation forest** | unsupervised anomaly score on the same features; uses no labels | anomaly score |
+| **Gradient boosting** | histogram gradient boosting on the raw features | probability x amount |
+
+The legacy queues come from `sql/40_baselines.sql`; the cleaned queue is also rebuilt here in Python as a tie-out of the two
+implementations."""),
+    ("code", """\
+models = M.fit_payment_models(tr, y_tr)
+S_va = M.payment_scores(models, va)
+
+F.run_sql(fcon, "40_baselines.sql", start=VAL_START, end=VAL_END, label_asof=MATURE)
+base_va = fcon.sql("SELECT * FROM queue_scores").df().set_index("queue")
+alerted = sql("SELECT txn_id, bool_or(is_internal) AS on_qa FROM alerts GROUP BY 1")
+legacy_score = lambda d: pd.Series(np.where(d["txn_id"].isin(alerted.loc[~alerted["on_qa"], "txn_id"]), d["amount"], -1.0), index=d.index)
+pick = M.daily_top(va, legacy_score(va), 25) & va["txn_id"].isin(alerted.loc[~alerted["on_qa"], "txn_id"])
+print(f"tie-out, cleaned legacy VDR@25: SQL {base_va.loc['legacy_cleaned', 'vdr_at_25']:.4f}, Python {M.vdr(va, pick, y_va):.4f}")
+
+rows = []
+for q in ["legacy_as_operated", "legacy_cleaned"]:
+    rows.append({"method": q, "vdr_at_25": base_va.loc[q, "vdr_at_25"], "precision_at_25": base_va.loc[q, "precision"],
+                 "fraud_caught": base_va.loc[q, "fraud_caught"]})
+for m in SIMPLICITY:
+    top = M.daily_top(va, S_va[m], 25)
+    rows.append({"method": m, "vdr_at_25": M.vdr(va, top, y_va), "precision_at_25": y_va[top].mean(), "fraud_caught": int(y_va[top].sum())})
+val = pd.DataFrame(rows)
+print(val.round(4).to_string(index=False))
+
+# the decision rule from the monitoring plan
+best = val.loc[val["method"].isin(SIMPLICITY), "vdr_at_25"].max()
+eligible = [m for m in SIMPLICITY if val.set_index("method").loc[m, "vdr_at_25"] >= best - 0.02]
+CHOSEN = eligible[0]
+beats = val.set_index("method").loc[CHOSEN, "vdr_at_25"] > base_va.loc["legacy_cleaned", "vdr_at_25"]
+print(f"\\nbest VDR@25 {best:.4f}; within 2 points: {eligible}; chosen (simplest): {CHOSEN}; beats cleaned legacy on October: {beats}")"""),
+    ("md", """\
+**The headline metric saturates.** October has about 6 labelled fraud payments a day and the queue has 25 slots, so every
+supervised method catches almost all of the money and the decision rule has to fall back on simplicity. Two checks follow, neither
+of which can change the choice (the rule is fixed): how sure the gain over the cleaned queue is, and how the methods compare when
+the queue is much shorter than 25, which is where they differ."""),
+    ("code", """\
+# day-level bootstrap: resample October's 31 days with replacement, 2,000 times
+rng = np.random.default_rng(2026)
+days = np.sort(va["txn_date"].unique())
+money = (va["amount"] * y_va).groupby(va["txn_date"]).sum()
+caught = {m: (va["amount"] * y_va * M.daily_top(va, S_va[m], 25)).groupby(va["txn_date"]).sum() for m in SIMPLICITY}
+caught["legacy_cleaned"] = (va["amount"] * y_va * pick).groupby(va["txn_date"]).sum()
+idx = rng.integers(0, len(days), size=(2000, len(days)))
+boot = {m: c.reindex(days).to_numpy()[idx].sum(1) / money.reindex(days).to_numpy()[idx].sum(1) for m, c in caught.items()}
+for m in SIMPLICITY:
+    d = boot[m] - boot["legacy_cleaned"]
+    print(f"{m:18s} minus cleaned legacy: {np.mean(d):+.3f} points of VDR@25, 95% interval {np.percentile(d, 2.5):+.3f} to {np.percentile(d, 97.5):+.3f}")
+d = boot["gradient_boosting"] - boot[CHOSEN]
+print(f"\\ngradient boosting minus {CHOSEN}: {np.mean(d):+.4f}, 95% interval {np.percentile(d, 2.5):+.4f} to {np.percentile(d, 97.5):+.4f}")"""),
+    ("code", """\
+ks = np.arange(1, 26)
+curve = pd.DataFrame({m: [M.vdr(va, M.daily_top(va, S_va[m], k), y_va) for k in ks] for m in SIMPLICITY}, index=ks)
+curve["legacy_cleaned"] = [M.vdr(va, M.daily_top(va, legacy_score(va), k) & va["txn_id"].isin(alerted.loc[~alerted["on_qa"], "txn_id"]), y_va) for k in ks]
+curve.index.name = "reviews_per_day"
+curve.round(4).to_csv(MART / "validation_capacity_curve.csv")
+print(curve.loc[[3, 5, 8, 10, 15, 25]].round(3).to_string())
+bar = base_va.loc["legacy_cleaned", "vdr_at_25"]
+need = {m: int(curve.index[curve[m] >= bar][0]) for m in SIMPLICITY if (curve[m] >= bar).any()}
+print(f"\\nreviews a day each method needs to match the cleaned legacy queue at 25 ({bar:.1%}):", need)
+
+fig, ax = plt.subplots(figsize=(10, 4.2))
+style = {"scorecard": (RED, 2.4), "logistic": (SLATE, 1.4), "gradient_boosting": (INK, 1.4), "isolation_forest": (AMBER, 1.4), "legacy_cleaned": (GREY, 2.4)}
+names = {"scorecard": "scorecard", "logistic": "logistic regression", "gradient_boosting": "gradient boosting",
+         "isolation_forest": "isolation forest (no labels)", "legacy_cleaned": "legacy rules, cleaned"}
+for m, (c, lw) in style.items():
+    ax.plot(ks, curve[m], color=c, lw=lw)
+    ly = {"gradient_boosting": 1.07, "logistic": 1.01, "scorecard": 0.95, "isolation_forest": 0.88}.get(m, curve[m].iloc[-1])
+    ax.text(25.4, ly, f"{names[m]}  {curve[m].iloc[-1]:.0%}", color=c, va="center", fontsize=8.5)
+ax.axhline(bar, color=GREY, lw=0.8, ls=":")
+ax.annotate(f"scorecard matches the legacy queue's 25 with {need[CHOSEN]} reviews", xy=(need[CHOSEN], bar), xytext=(need[CHOSEN] + 2, bar - 0.22),
+            fontsize=8.5, color=RED, ha="left", arrowprops=dict(arrowstyle="-", color=RED, lw=0.8, shrinkA=0))
+ax.set_xlim(1, 33); ax.set_ylim(0, 1.1); ax.set_xticks([1, 5, 10, 15, 20, 25])
+ax.yaxis.set_major_formatter(plt.FuncFormatter(lambda v, _: f"{v:.0%}"))
+ax.set_xlabel("reviews a day"); ax.set_ylabel("October fraud money caught")
+ax.set_title(f"October: the scorecard catches {curve[CHOSEN].iloc[-1]:.0%} of labelled fraud money at 25 reviews a day, the legacy rules {bar:.0%}")
+fig.savefig(IMG / "04_capacity_curve.png"); plt.show()"""),
+    ("md", """\
+## 2. The scorecard, and whether its points mean what they say
+
+Points come from the train window only. A reviewer sees which flags fired, so every alert explains itself. The check below is on
+October: if the points rank, the fraud rate must rise with the score band, and the intervals should not overlap much."""),
+    ("code", """\
+card = models["scorecard"]
+card.round({"fires_pct": 2, "fraud_rate_on": 4, "fraud_rate_off": 5, "log2_odds_ratio": 2}).to_csv(MART / "scorecard_points.csv", index=False)
+print(card[["flag", "meaning", "fires_pct", "fraud_rate_on", "points"]].round({"fires_pct": 2, "fraud_rate_on": 3}).to_string(index=False))
+
+pts = M.scorecard_points(va, card)
+bands = pd.cut(pts, [-1, 0, 9, 19, 29, 200], labels=["0", "1-9", "10-19", "20-29", "30+"])
+bt = pd.DataFrame({"band": bands, "y": y_va, "amount": va["amount"]}).groupby("band", observed=True).agg(
+    payments=("y", "size"), fraud=("y", "sum"), fraud_money=("amount", lambda a: a[y_va[a.index]].sum()))
+bt["fraud_rate"] = bt["fraud"] / bt["payments"]
+bt["ci95"] = [f"{100 * a:.2f}-{100 * b:.2f}%" for a, b in (wilson(k, n) for k, n in zip(bt["fraud"], bt["payments"]))]
+bt["share_of_fraud_money"] = bt["fraud_money"] / bt["fraud_money"].sum()
+bt["per_day"] = bt["payments"] / 31
+print("\\nOctober, by scorecard band:")
+print(bt.round(4).to_string())
+print("fraud rate rises with every band:", bool(bt["fraud_rate"].is_monotonic_increasing))"""),
+    ("code", """\
+fig, (a1, a2) = plt.subplots(1, 2, figsize=(11, 4.2), gridspec_kw={"width_ratios": [1.25, 1]})
+c2 = card.iloc[::-1]
+a1.barh(range(len(c2)), c2["points"], color=[RED if p >= 8 else SLATE if p > 0 else GREY for p in c2["points"]], height=0.65)
+a1.set_yticks(range(len(c2)), c2["meaning"], fontsize=8)
+for i, (p, f) in enumerate(zip(c2["points"], c2["fires_pct"])):
+    a1.text(p + 0.2, i, f"{p}  (fires on {f:.1f}%)", va="center", fontsize=7.5, color=INK)
+a1.set_xlim(0, c2["points"].max() + 5); a1.grid(axis="y", visible=False); a1.grid(axis="x", color="#e7e9ec")
+a1.set_xlabel("points (train window, 1 Jun to 9 Sep)"); a1.set_title("The scorecard: 11 flags a reviewer can read")
+ci = np.array([wilson(k, n) for k, n in zip(bt["fraud"], bt["payments"])])
+x = np.arange(len(bt))
+a2.bar(x, bt["fraud_rate"], color=[GREY, GREY, SLATE, RED, RED], width=0.65)
+a2.errorbar(x, bt["fraud_rate"], yerr=[np.clip(bt["fraud_rate"] - ci[:, 0], 0, None), np.clip(ci[:, 1] - bt["fraud_rate"], 0, None)], fmt="none", ecolor=INK, lw=0.8, capsize=3)
+for i, (r, n, top) in enumerate(zip(bt["fraud_rate"], bt["per_day"], ci[:, 1])):
+    a2.text(i, max(r, top) + 0.03, f"{r:.1%}\\n{n:,.0f}/day", ha="center", fontsize=7.5, color=INK)
+a2.set_xticks(x, bt.index); a2.set_xlabel("scorecard points"); a2.set_ylim(0, 1.0)
+a2.yaxis.set_major_formatter(plt.FuncFormatter(lambda v, _: f"{v:.0%}")); a2.set_ylabel("share labelled fraud, October")
+a2.set_title("October: fraud rate climbs with every band")
+plt.tight_layout(); fig.savefig(IMG / "04_scorecard.png"); plt.show()"""),
+    ("md", """\
+## 3. The test, scored once
+
+The choice is now fixed. As the plan says, the scorecard's points are refitted on payments up to 10 Oct with labels as known on
+31 Oct, which is what a team going live on 1 Nov would have had, and applied to 1 Nov to 6 Dec (labels as of 28 Dec). The other
+candidates are not scored on the test: only the chosen method and the baselines are."""),
+    ("code", """\
+rf = pf[pf["ts"] < REFIT_END]
+card_live = M.fit_scorecard(rf, y_asof(REFIT_ASOF)[rf.index])
+te = pf[win(TEST_START, TEST_END)]
+y_te = y_asof(MATURE)[te.index]
+print("points changed by the refit:", {r.flag: (int(o), int(r.points)) for r, o in zip(card_live.itertuples(), card.set_index("flag").loc[card_live["flag"], "points"]) if o != r.points} or "none")
+top_te = M.daily_top(te, M.scorecard_rank(te, card_live), 25)
+
+F.run_sql(fcon, "40_baselines.sql", start=TEST_START, end=TEST_END, label_asof=MATURE)
+base_te = fcon.sql("SELECT * FROM queue_scores").df().set_index("queue")
+wk_sql = fcon.sql("SELECT * FROM queue_weekly").df()
+print(f"\\ntest: {len(te):,} payments, {y_te.sum():,} labelled fraud, Rs {te.loc[y_te, 'amount'].sum() / 1e5:.1f} lakh")
+test = pd.DataFrame([
+    {"method": "legacy_as_operated", "vdr_at_25": base_te.loc["legacy_as_operated", "vdr_at_25"], "precision_at_25": base_te.loc["legacy_as_operated", "precision"]},
+    {"method": "legacy_cleaned", "vdr_at_25": base_te.loc["legacy_cleaned", "vdr_at_25"], "precision_at_25": base_te.loc["legacy_cleaned", "precision"]},
+    {"method": CHOSEN, "vdr_at_25": M.vdr(te, top_te, y_te), "precision_at_25": y_te[top_te].mean()},
+    {"method": "ceiling", "vdr_at_25": base_te.loc["ceiling", "vdr_at_25"], "precision_at_25": base_te.loc["ceiling", "precision"]}])
+print(test.round(4).to_string(index=False))
+
+wk = te.assign(y=y_te, pick=top_te, money=te["amount"] * y_te, wk=pd.to_datetime(te["txn_date"]).dt.to_period("W-SUN").dt.start_time)
+weekly = wk.groupby("wk").apply(lambda g: pd.Series({"fraud_money": g["money"].sum(), "scorecard": g.loc[g["pick"], "money"].sum() / g["money"].sum()}), include_groups=False)
+weekly = weekly.join(wk_sql.assign(wk=pd.to_datetime(wk_sql["wk"])).set_index("wk")["cleaned_vdr"].rename("legacy_cleaned"))
+full = weekly.loc["2026-11-02":"2026-11-30"]
+weekly.round(4).to_csv(MART / "test_weekly.csv")
+print("\\nweek by week (the week of 26 Oct is the partial 1 Nov; the five full weeks run 2 Nov to 6 Dec):")
+print(weekly.round(3).to_string())
+wins = int((full["scorecard"] > full["legacy_cleaned"]).sum())
+print(f"\\nfull test weeks the scorecard beats the cleaned legacy queue: {wins} of {len(full)} -> replaces it: {beats and wins >= 4}")
+pd.concat([val.assign(window="validation"), test.assign(window="test")]).round(4).to_csv(MART / "payment_method_scores.csv", index=False)"""),
+    ("code", """\
+fig, ax = plt.subplots(figsize=(10, 3.8))
+x = np.arange(len(full))
+ax.bar(x - 0.19, full["legacy_cleaned"], width=0.36, color=GREY)
+ax.bar(x + 0.19, full["scorecard"], width=0.36, color=RED)
+for i, (a, b) in enumerate(zip(full["legacy_cleaned"], full["scorecard"])):
+    ax.text(i - 0.19, a + 0.015, f"{a:.0%}", ha="center", fontsize=8, color=MUTED)
+    ax.text(i + 0.19, b + 0.015, f"{b:.0%}", ha="center", fontsize=8, color=RED, fontweight="bold")
+ax.set_xticks(x, [f"week of {d:%d %b}" for d in full.index]); ax.set_ylim(0, 1.12)
+ax.yaxis.set_major_formatter(plt.FuncFormatter(lambda v, _: f"{v:.0%}")); ax.set_ylabel("labelled fraud money caught")
+ax.text(0.99, 1.06, "grey: legacy rules, cleaned   red: scorecard", transform=ax.get_yaxis_transform(), ha="right", fontsize=8.5, color=MUTED)
+t = test.set_index("method")["vdr_at_25"]
+ax.set_title(f"Test, 2 Nov to 6 Dec, scored once: the scorecard wins {wins} of {len(full)} weeks ({t[CHOSEN]:.0%} vs {t['legacy_cleaned']:.0%} overall)")
+fig.savefig(IMG / "04_test_weekly.png"); plt.show()"""),
+    ("code", """\
+# ANSWER KEY: all fraud money in the test window, reported or not, by type
+truth = pd.read_csv(TRUTH / "txn_truth.csv", usecols=["txn_id", "is_fraud", "typology"])
+tt = te.merge(truth, on="txn_id", how="left").set_index(te.index)
+legacy_pick = M.daily_top(te, legacy_score(te), 25) & te["txn_id"].isin(alerted.loc[~alerted["on_qa"], "txn_id"])
+ak = tt[tt["is_fraud"]].assign(scorecard=top_te[tt["is_fraud"]], legacy_cleaned=legacy_pick[tt["is_fraud"]], labelled=y_te[tt["is_fraud"]])
+by = ak.groupby("typology").apply(lambda g: pd.Series({
+    "payments": len(g), "money_lakh": g["amount"].sum() / 1e5, "labelled_share": g.loc[g["labelled"], "amount"].sum() / g["amount"].sum(),
+    "legacy_cleaned": g.loc[g["legacy_cleaned"], "amount"].sum() / g["amount"].sum(),
+    "scorecard": g.loc[g["scorecard"], "amount"].sum() / g["amount"].sum()}), include_groups=False)
+tot = ak["amount"].sum()
+print(by.round(3).to_string())
+print(f"\\nall fraud money, test window: legacy cleaned {ak.loc[ak['legacy_cleaned'], 'amount'].sum() / tot:.1%}, scorecard {ak.loc[ak['scorecard'], 'amount'].sum() / tot:.1%}")
+print(f"fraud money in mule cash-outs and layering (never reported by a victim): {ak.loc[ak['typology'].str.startswith('mule'), 'amount'].sum() / tot:.1%}")"""),
+    ("md", """\
+## 4. The mule queue: which accounts to investigate each week
+
+Mules are never labelled on a payment, so the payment score cannot learn them; the label here is the investigators' own freeze.
+Every Monday, `sql/50_account_snapshot.sql` builds one row per unfrozen account that received a P2P payment in the previous 30 days,
+from events before that Monday only, and records whether investigators froze it as a mule in the next 28 days. Investigators open
+**10 accounts a week**; an account opened once is not opened again in the same window.
+
+| Window | Snapshots (Mondays) | Outcome known by |
+|---|---|---|
+| Train | 6 Jul to 31 Aug (9) | 28 Sep (before the 30 Sep label date) |
+| Validation | 5 to 26 Oct (4) | 23 Nov |
+| Test | 2 to 30 Nov (5), refit on snapshots to 28 Sep | 28 Dec |
+
+Candidates: the **linked rule** from days 2-3 (in a linked group with a frozen mule, then pass-through, then by money received),
+**logistic regression** and **gradient boosting** on the 17 snapshot features. Chosen on October by frozen mules per 10 opened;
+within 1 per 10, the simpler wins."""),
+    ("code", """\
+def snapshot(asof, horizon=28):
+    F.run_sql(fcon, "30_link_components.sql", asof=asof)
+    F.run_sql(fcon, "50_account_snapshot.sql", asof=asof, horizon=horizon)
+    return fcon.sql("SELECT * FROM account_snapshot ORDER BY account_id").df()
+
+mondays = lambda a, b: [d.strftime("%Y-%m-%d") for d in pd.date_range(a, b, freq="W-MON")]
+A_tr = pd.concat([snapshot(d) for d in mondays("2026-07-06", "2026-08-31")], ignore_index=True)
+A_va = pd.concat([snapshot(d) for d in mondays("2026-10-05", "2026-10-26")], ignore_index=True)
+print(f"train snapshots: {len(A_tr):,} account-weeks, {A_tr['frozen_in_window'].sum()} frozen within 28 days")
+print(f"validation snapshots: {len(A_va):,} account-weeks, frozen within 28 days by week:",
+      A_va.groupby("asof")["frozen_in_window"].sum().set_axis(A_va["asof"].dt.strftime("%d %b").unique()).to_dict())
+
+ACC_SIMPLICITY, K = ["linked_rule", "logistic", "gradient_boosting"], 10
+amods = M.fit_account_models(A_tr)
+AS_va = M.account_scores(amods, A_va)
+
+def queue_stats(s, sc):
+    q = M.weekly_queue(s, sc, K)
+    hit = q["frozen_in_window"]
+    lead = (q["mule_freeze_ts"] - q["asof"]).dt.total_seconds() / 86400
+    lo, hi = wilson(int(hit.sum()), len(q))
+    return q, {"opened": len(q), "frozen_within_28d": int(hit.sum()), "per_10": round(float(10 * hit.mean()), 2), "per_10_ci95": f"{10 * lo:.1f}-{10 * hi:.1f}",
+               "median_days_before_freeze": round(float(lead[hit].median()), 1)}
+
+aval = pd.DataFrame({m: queue_stats(A_va, AS_va[m])[1] for m in ACC_SIMPLICITY}).T
+print(aval.to_string())
+abest = aval["per_10"].max()
+ACHOSEN = [m for m in ACC_SIMPLICITY if aval.loc[m, "per_10"] >= abest - 1][0]
+print(f"\\nchosen (simplest within 1 per 10 of the best): {ACHOSEN}")"""),
+    ("code", """\
+# ANSWER KEY: how many of the opened accounts are really mules, including ones investigators never froze?
+acc_truth = pd.read_csv(TRUTH / "account_truth.csv", usecols=["account_id", "role"])
+rows = []
+for m in ACC_SIMPLICITY:
+    q = M.weekly_queue(A_va, AS_va[m], K).merge(acc_truth, on="account_id")
+    rows.append({"method": m, "opened": len(q), "frozen_within_28d": int(q["frozen_in_window"].sum()), "real_mules": int((q["role"] == "mule").sum()),
+                 "mules_never_frozen_in_28d": int(((q["role"] == "mule") & ~q["frozen_in_window"]).sum())})
+ak_acc = pd.DataFrame(rows)
+print(ak_acc.to_string(index=False))
+print("\\nreal mules among the validation snapshots' accounts, by week:", A_va.merge(acc_truth, on="account_id").groupby("asof")["role"].apply(lambda r: int((r == "mule").sum())).to_dict())"""),
+    ("md", """\
+**The account label teaches the model to copy the investigators.** The rule and the models disagree in an instructive way, shown in
+the two tables above: a model trained on freezes ranks the accounts investigators were going to freeze anyway, while the linked
+rule also surfaces real mules that no one froze. Offline, only the freeze can be scored, so the plan's rule decides; the answer
+key is reported next to it, not used to choose."""),
+    ("code", """\
+A_rf = pd.concat([snapshot(d) for d in mondays("2026-07-06", "2026-09-28")], ignore_index=True)
+assert (A_rf["mule_freeze_ts"].where(A_rf["frozen_in_window"]).dropna() < pd.Timestamp(REFIT_ASOF)).all()   # every train label was known by 31 Oct
+amods_live = M.fit_account_models(A_rf)
+A_te = pd.concat([snapshot(d) for d in mondays("2026-11-02", "2026-11-30")], ignore_index=True)
+sc_te = M.account_scores(amods_live, A_te)[ACHOSEN]
+q_te, st = queue_stats(A_te, sc_te)
+q_rule, st_rule = queue_stats(A_te, M.linked_rule(A_te))
+print(f"test, {ACHOSEN}:", st)
+if ACHOSEN != "linked_rule":
+    print("test, linked rule (for reference):", st_rule)
+
+# money the frozen hits withdrew to a bank between the Monday they were flagged and the day investigators actually froze them
+tx = sql("SELECT account_id, ts, amount FROM transactions WHERE status = 'SUCCESS' AND channel = 'BANK_WITHDRAWAL'")
+def withdrawn_before_freeze(q):
+    h = q[q["frozen_in_window"]][["account_id", "asof", "mule_freeze_ts"]].merge(tx, on="account_id")
+    return h.loc[(h["ts"] >= h["asof"]) & (h["ts"] < h["mule_freeze_ts"]), "amount"].sum()
+print(f"cash-outs by flagged accounts before investigators froze them: {ACHOSEN} Rs {withdrawn_before_freeze(q_te) / 1e5:.2f} lakh, linked rule Rs {withdrawn_before_freeze(q_rule) / 1e5:.2f} lakh")
+pd.DataFrame({"validation": aval.loc[ACHOSEN], "test": pd.Series(st)}).to_csv(MART / "mule_queue_scores.csv")"""),
+    ("code", """\
+# ANSWER KEY: the test queue against the truth
+qt = q_te.merge(acc_truth, on="account_id"); qr = q_rule.merge(acc_truth, on="account_id")
+for name, q in [(ACHOSEN, qt), ("linked_rule", qr)]:
+    print(f"{name:18s} opened {len(q)}, frozen within 28 days {int(q['frozen_in_window'].sum())}, real mules {int((q['role'] == 'mule').sum())}, "
+          f"real mules investigators did not freeze within 28 days {int(((q['role'] == 'mule') & ~q['frozen_in_window']).sum())}")
+both = set(qt.loc[qt["role"] == "mule", "account_id"]) | set(qr.loc[qr["role"] == "mule", "account_id"])
+print(f"distinct real mules found by either queue: {len(both)}; by both: {len(set(qt.loc[qt['role'] == 'mule', 'account_id']) & set(qr.loc[qr['role'] == 'mule', 'account_id']))}")
+
+fig, ax = plt.subplots(figsize=(10, 3.6))
+lab_m = {"linked_rule": "linked rule (no model)", "logistic": "logistic regression", "gradient_boosting": "gradient boosting"}
+v = ak_acc.set_index("method")
+y = np.arange(len(v))
+ax.barh(y, v["real_mules"], color=GREY, height=0.6)
+ax.barh(y, v["frozen_within_28d"], color=RED, height=0.6)
+for i, (f_, r_, o_) in enumerate(zip(v["frozen_within_28d"], v["real_mules"], v["opened"])):
+    ax.text(r_ + 0.3, i, f"{f_} frozen by investigators within 28 days, {r_} real mules, of {o_} opened", va="center", fontsize=8.5)
+ax.set_yticks(y, [lab_m[m] for m in v.index]); ax.set_xlim(0, v["opened"].max() + 12); ax.invert_yaxis()
+ax.grid(axis="y", visible=False); ax.grid(axis="x", color="#e7e9ec"); ax.set_xlabel("accounts, October (4 weekly queues of 10)")
+ax.set_title("October mule queue: the model finds what investigators freeze; the rule also finds the mules they miss")
+ax.text(1, -0.28, "red: frozen as a mule within 28 days   grey: real mules (answer key)", transform=ax.transAxes, ha="right", fontsize=8.5, color=MUTED)
+fig.savefig(IMG / "04_mule_queue.png"); plt.show()"""),
+    ("md", """\
+## 5. What day 4 hands to day 5
+
+* **Payments: the scorecard replaces the legacy queue.** On October every supervised method catches 99% to 100% of labelled fraud
+  money at 25 reviews a day (cleaned legacy 75.5%), so the plan's rule picks the simplest, the 11-flag scorecard. Scored once on
+  2 Nov to 6 Dec it catches 97.9% against 63.6% for the cleaned legacy queue and 45.3% as operated, and wins 4 of the 5 full weeks
+  (the fifth is a tie at 100%). Both conditions of the decision rule are met.
+* **The metric saturated, and that is a finding.** With about 6 labelled frauds a day and 25 slots, VDR@25 cannot separate good
+  models. At 5 reviews a day the boosted model catches 75.5% and the scorecard 54.4%. The scorecard needs 9 reviews a day to match
+  what the legacy rules catch with 25: capacity the team can move to mule investigations.
+* **The score reaches fraud nobody reports.** Answer key, test window: the scorecard's queue holds 96.5% of mule-to-mule layering
+  money although no layering payment was ever labelled, but only 16.9% of mule cash-outs to banks. Mule cash-outs and layering
+  together are 40.5% of all fraud money; stopping the cash-outs is the account queue's job.
+* **Accounts: logistic regression, with a caveat.** On October it finds 4.5 frozen mules per 10 accounts opened (linked rule 2.0);
+  on the November test 3.4 per 10, a median 2.3 days before investigators froze them. The answer key shows why the rule should keep
+  some slots: trained on freezes, the model finds mules investigators would have frozen anyway, while the rule also finds mules
+  they missed (9 of its 25 real mules in November, against 4 of 21 for the model)."""),
+]
+
+NOTEBOOKS = {"01_data_quality": NB01, "02_eda": NB02, "03_feature_mart": NB03, "04_scoring": NB04}
 
 
 def build(cells):
