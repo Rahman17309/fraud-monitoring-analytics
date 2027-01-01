@@ -237,7 +237,7 @@ equal the SQL recursive CTE's on 2 Nov and 21 Dec (checked in the build).
 
 **The mule queue shows what the model cannot.** Each Monday's 10 model picks sit next to the linked rule's leads that the model
 did not open. In the week of 2 Nov the rule's first lead, JP1030305, had 15 complaints about money it received and sat in a group of
-5 with 4 already frozen, but had received nothing in the previous 7 days, so the model scored it 0.001. Investigators did not freeze
+5 with 4 already frozen, but had received nothing in the previous 7 days, and the model scored it 0.001. Investigators did not freeze
 it; the answer key says it is a mule. This is the case for the recommendation on Saturday to keep a few weekly slots for the rule's
 leads. Freezes also arrive in batches (three November weeks produced none), so a weekly hit rate is a noisy way to judge the queue.
 

@@ -339,7 +339,7 @@ differs, the script exits before writing the page. A separate browser check conf
 **Q: Why a network view for fraud?**
 A: Because mules work in rings. A payee that shares a phone and payout account with four frozen accounts is a lead no single
 payment shows. In the week of 2 Nov the linked rule's top lead had 15 complaints and sat in a group of 5 with 4 frozen, yet the
-model scored it 0.001 because it had received nothing that week. The answer key says it is a mule; investigators never froze it.
+model scored it 0.001; it had received nothing that week. The answer key says it is a mule; investigators never froze it.
 
 **Q: What does "as known that morning" mean in practice?**
 A: Every element is filtered to events before the start of the chosen day: links by when they first appeared, freezes by their
