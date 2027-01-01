@@ -1,0 +1,71 @@
+{
+  "passed": 13,
+  "of": 13,
+  "checks": [
+    {
+      "check": "headline shows the build's test figures",
+      "passed": true,
+      "detail": "97.9%, 45.3%, 63.6%, 26.3%"
+    },
+    {
+      "check": "opens on the test day with the most reported fraud money",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "check": "day strip draws one bar per day",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "check": "all 57 days render 25 case cards and a network",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "check": "opening a case shows the payee's whole linked group",
+      "passed": true,
+      "detail": "JP1030076: 6 of 6"
+    },
+    {
+      "check": "clicking an account in the network opens its case file",
+      "passed": true,
+      "detail": "JP1030075"
+    },
+    {
+      "check": "a single account grows to its whole group on request",
+      "passed": true,
+      "detail": "3 -> 5"
+    },
+    {
+      "check": "triage buttons and keys update the tally",
+      "passed": true,
+      "detail": "{'fraud': 1, 'clear': 1, 'esc': 1, 'left': 22}"
+    },
+    {
+      "check": "reveal shows a 'reported' stamp on each reported payment",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "check": "all 8 mule weeks render 10 model folders",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "check": "opening a mule folder moves the network to that account",
+      "passed": true,
+      "detail": "JP1030305"
+    },
+    {
+      "check": "no sideways scroll at 390 px",
+      "passed": true,
+      "detail": "scrollWidth 390"
+    },
+    {
+      "check": "no JavaScript or console errors",
+      "passed": true,
+      "detail": ""
+    }
+  ]
+}
