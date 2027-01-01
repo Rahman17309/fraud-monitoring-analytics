@@ -1,0 +1,94 @@
+{
+  "passed": 13,
+  "of": 13,
+  "headline": {
+    "test_scorecard": 0.9794801513696365,
+    "test_operated": 0.4526750062978036,
+    "test_cleaned": 0.6364273551827323,
+    "test_precision": 0.2633333333333333,
+    "test_precision_cleaned": 0.1327,
+    "test_fraud_money": 3957729.0
+  },
+  "mule_summary": {
+    "nov_opened": 50,
+    "nov_frozen": 17,
+    "nov_rule_opened": 50,
+    "nov_rule_frozen": 16,
+    "nov_overlap": 14
+  },
+  "counts": {
+    "days": 57,
+    "queue": 1425,
+    "accounts": 3491,
+    "links": 4327,
+    "events": 21001,
+    "mule_rows": 132
+  },
+  "checks": [
+    {
+      "check": "refitted scorecard = published points except the one change notebook 04 printed",
+      "passed": true,
+      "detail": "{'wrong_pin': (13, 14)}"
+    },
+    {
+      "check": "November mule queue re-creates mule_queue_scores.csv (opened, frozen within 28 days)",
+      "passed": true,
+      "detail": "50 opened, 17 frozen"
+    },
+    {
+      "check": "test VDR@25, scorecard, from the board's tables = payment_method_scores.csv",
+      "passed": true,
+      "detail": "0.9795 vs 0.9795"
+    },
+    {
+      "check": "test VDR@25, legacy_as_operated, from the board's tables = payment_method_scores.csv",
+      "passed": true,
+      "detail": "0.4527 vs 0.4527"
+    },
+    {
+      "check": "test VDR@25, legacy_cleaned, from the board's tables = payment_method_scores.csv",
+      "passed": true,
+      "detail": "0.6364 vs 0.6364"
+    },
+    {
+      "check": "test precision at 25, scorecard = payment_method_scores.csv",
+      "passed": true,
+      "detail": "0.2633"
+    },
+    {
+      "check": "week-by-week scorecard and cleaned-legacy shares = test_weekly.csv",
+      "passed": true,
+      "detail": "6 weeks"
+    },
+    {
+      "check": "every day from 1 Nov to 27 Dec has 25 payments in its queue",
+      "passed": true,
+      "detail": "57 days"
+    },
+    {
+      "check": "linked groups on 2026-11-02: board links (networkx) = SQL recursive CTE",
+      "passed": true,
+      "detail": "2,101 accounts in 613 groups"
+    },
+    {
+      "check": "linked groups on 2026-12-21: board links (networkx) = SQL recursive CTE",
+      "passed": true,
+      "detail": "2,321 accounts in 642 groups"
+    },
+    {
+      "check": "every account the page refers to is in the account table",
+      "passed": true,
+      "detail": "3,491 accounts"
+    },
+    {
+      "check": "no event, link or complaint after the window",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "check": "payload has no missing or non-finite numbers",
+      "passed": true,
+      "detail": ""
+    }
+  ]
+}

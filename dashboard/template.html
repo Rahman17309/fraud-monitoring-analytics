@@ -1,0 +1,591 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Jamun Pay fraud operations: the investigation board</title>
+<style>
+/*__FONTS__*/
+:root{
+  --bg:#e4e7eb; --board:#eef0f3; --paper:#fbfbfa; --ink:#1b2027; --muted:#5d6672; --faint:#8a939e; --line:#c8cdd4; --rule:#dde1e6;
+  --red:#c2262f; --red-dark:#7a1a20; --red-wash:#f6dfe0; --steel:#35597a; --steel-wash:#dfe7ef; --ok:#2f6b4f;
+  --narrow:'Archivo Narrow','Arial Narrow',sans-serif; --sans:'Archivo',system-ui,sans-serif;
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 var(--sans)}
+button{font:inherit;color:inherit;cursor:pointer}
+a{color:var(--steel)}
+.wrap{max-width:1440px;margin:0 auto;padding:22px 24px 40px}
+header.mast{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px 32px;align-items:end;border-bottom:2px solid var(--ink);padding-bottom:16px}
+.mast .org{font:600 13px/1 var(--narrow);letter-spacing:.02em;color:var(--muted)}
+.mast .org b{color:var(--red)}
+h1{font:800 clamp(24px,3.1vw,40px)/1.08 var(--sans);letter-spacing:-.02em;margin:8px 0 10px;max-width:30ch}
+h1 em{font-style:normal;color:var(--red)}
+.mast p.dek{margin:0;max-width:78ch;color:var(--muted)}
+.mast p.dek b{color:var(--ink)}
+.tally{display:flex;gap:22px;font-family:var(--narrow)}
+.tally div{display:flex;flex-direction:column;align-items:flex-end}
+.tally .n{font:600 44px/1 var(--narrow);letter-spacing:-.02em}
+.tally .n.red{color:var(--red)}
+.tally .l{font-size:13px;color:var(--muted);max-width:14ch;text-align:right}
+h2{font:800 20px/1.2 var(--sans);letter-spacing:-.01em;margin:0 0 4px}
+.sub{color:var(--muted);margin:0 0 10px;font-size:14px;max-width:90ch}
+section{margin-top:26px}
+/* day strip */
+#strip{background:var(--paper);border:1px solid var(--line);border-radius:3px;padding:12px 14px 6px}
+#strip svg{display:block;width:100%;height:auto}
+#strip .bar{cursor:pointer}
+#strip text{font:12px var(--narrow);fill:var(--muted)}
+#strip text.zone{fill:var(--ink);font-weight:600}
+/* board */
+.board{display:grid;grid-template-columns:minmax(330px,390px) minmax(0,1fr) minmax(260px,310px);gap:14px;margin-top:14px;align-items:start}
+.col{background:var(--board);border:1px solid var(--line);border-radius:3px;min-width:0}
+.col>.hd{padding:12px 14px 10px;border-bottom:1px solid var(--line);background:var(--paper)}
+.col>.hd h3{font:800 17px/1.2 var(--sans);margin:0}
+.col>.hd p{margin:4px 0 0;font-size:13.5px;color:var(--muted)}
+.col>.hd p b{color:var(--ink)}
+/* queue */
+.triage{display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;margin-top:8px;font:13px var(--narrow);color:var(--muted)}
+.triage b{font-weight:600;color:var(--ink)}
+.toggle{display:inline-flex;gap:6px;align-items:center;border:1px solid var(--line);background:#fff;border-radius:2px;padding:3px 8px;font:13px var(--narrow)}
+.toggle[aria-pressed=true]{background:var(--ink);color:#fff;border-color:var(--ink)}
+#queue{max-height:980px;overflow-y:auto;padding:10px;display:flex;flex-direction:column;gap:8px}
+.case{position:relative;background:var(--paper);border:1px solid var(--line);border-radius:2px;padding:9px 11px 9px 40px;cursor:pointer;outline:none}
+.case:focus-visible,.case.active{border-color:var(--ink);box-shadow:0 0 0 1px var(--ink)}
+.case .rk{position:absolute;left:0;top:0;bottom:0;width:30px;display:flex;align-items:flex-start;justify-content:center;padding-top:10px;
+  font:600 13px var(--narrow);color:var(--muted);border-right:1px dashed var(--line)}
+.case .top{display:flex;align-items:baseline;gap:10px}
+.case .amt{font:600 20px/1.1 var(--narrow);letter-spacing:-.01em}
+.case .pts{margin-left:auto;font:600 13px var(--narrow);padding:1px 6px;border-radius:2px;background:var(--rule);color:var(--ink)}
+.case .pts.hot{background:var(--red);color:#fff}
+.case .meta{font:13px var(--narrow);color:var(--muted);margin-top:1px;overflow-wrap:anywhere}
+.case .meta .acc{color:var(--ink)}
+.chips{list-style:none;margin:6px 0 0;padding:0;display:flex;flex-wrap:wrap;gap:4px}
+.chips li{font:12.5px/1.3 var(--narrow);border:1px solid var(--line);background:#fff;border-radius:2px;padding:1px 5px}
+.chips li i{font-style:normal;color:var(--red);font-weight:600;margin-left:3px}
+.case .legacy{font:12.5px var(--narrow);color:var(--muted);margin-top:6px}
+.case .legacy.unread{color:var(--red-dark)}
+.acts{display:flex;gap:6px;margin-top:8px}
+.acts button{font:600 12.5px var(--narrow);border:1px solid var(--line);background:#fff;border-radius:2px;padding:3px 9px}
+.acts button:hover{border-color:var(--ink)}
+.case[data-t=fraud] .acts [data-t=fraud]{background:var(--red);border-color:var(--red);color:#fff}
+.case[data-t=clear] .acts [data-t=clear]{background:var(--ok);border-color:var(--ok);color:#fff}
+.case[data-t=esc] .acts [data-t=esc]{background:var(--steel);border-color:var(--steel);color:#fff}
+.case[data-t=clear]{opacity:.62}
+.stamp{display:none;position:absolute;right:10px;bottom:9px;font:600 12px var(--narrow);color:var(--red);border:1.5px solid var(--red);padding:1px 6px;
+  transform:rotate(-4deg);background:var(--paper)}
+.reveal .case[data-rep="1"] .stamp{display:block}
+.reveal .case[data-rep="0"] .stamp.none{display:block;color:var(--faint);border-color:var(--line)}
+/* network */
+#net-wrap{position:relative;background:var(--paper)}
+#net{display:block;width:100%;height:580px}
+#net .lk{stroke:var(--ink);stroke-opacity:.55}
+#net .mn{fill:none;stroke:var(--steel);stroke-opacity:.8}
+#net .nd circle{stroke:#fff;stroke-width:1.5;cursor:pointer}
+#net .nd.frozen circle{fill:var(--red-dark)}
+#net .nd.active circle{fill:#9aa3ad}
+#net .nd.queued circle{stroke:var(--red);stroke-width:3}
+#net .nd.focus circle{stroke:var(--ink);stroke-width:3}
+#net .nd.more circle{stroke-dasharray:2 2;stroke:var(--ink);stroke-width:1.2}
+#net .nd text{font:12px var(--narrow);fill:var(--ink);pointer-events:none;paint-order:stroke;stroke:var(--paper);stroke-width:3px}
+#net .nd.frozen text{fill:var(--red-dark)}
+.net-tools{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.net-tools button{font:600 12.5px var(--narrow);border:1px solid var(--line);background:#fff;border-radius:2px;padding:3px 9px}
+.key{display:flex;flex-wrap:wrap;gap:4px 14px;padding:8px 14px 10px;font:12.5px var(--narrow);color:var(--muted);border-top:1px solid var(--line);background:var(--paper)}
+.key span{display:inline-flex;align-items:center;gap:5px}
+.key svg{overflow:visible}
+.empty-net{position:absolute;inset:auto 14px 14px 14px;font:13px var(--narrow);color:var(--muted)}
+/* case file */
+#file{padding:12px 14px 14px;background:var(--paper)}
+#file .id{font:600 24px/1 var(--narrow);letter-spacing:-.01em}
+#file .status{display:inline-block;margin-top:6px;font:600 12.5px var(--narrow);padding:2px 7px;border-radius:2px;background:var(--rule)}
+#file .status.frozen{background:var(--red-dark);color:#fff}
+#file dl{margin:12px 0 0;display:grid;grid-template-columns:auto 1fr;gap:5px 12px;font-size:13.5px}
+#file dt{font:13px var(--narrow);color:var(--muted)}
+#file dd{margin:0;overflow-wrap:anywhere}
+#file h4{font:800 14px var(--sans);margin:16px 0 4px}
+#file ul{margin:0;padding-left:16px;font-size:13.5px}
+#file .note{font-size:13px;color:var(--muted);margin-top:10px}
+/* mule queue */
+.weeks{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0 12px}
+.weeks button{font:600 13px var(--narrow);border:1px solid var(--line);background:var(--paper);border-radius:2px;padding:4px 10px}
+.weeks button[aria-pressed=true]{background:var(--ink);color:#fff;border-color:var(--ink)}
+.weeks button .live{color:var(--faint);font-weight:400}
+.weeks button[aria-pressed=true] .live{color:#c8cdd4}
+.folders{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:10px}
+.folder{position:relative;background:var(--paper);border:1px solid var(--line);border-radius:2px;padding:20px 12px 12px;cursor:pointer;margin-top:8px}
+.folder::before{content:attr(data-tab);position:absolute;left:-1px;top:-19px;height:19px;padding:2px 10px 0;font:600 12px var(--narrow);
+  background:var(--paper);border:1px solid var(--line);border-bottom:none;border-radius:2px 2px 0 0;color:var(--muted)}
+.folder:hover,.folder:focus-visible{border-color:var(--ink);outline:none}
+.folder .id{font:600 18px var(--narrow)}
+.folder .p{font:13px var(--narrow);color:var(--muted)}
+.folder .p b{color:var(--ink)}
+.folder .facts{font-size:13px;margin-top:6px;color:var(--ink)}
+.folder .out{margin-top:8px;font:600 12.5px var(--narrow)}
+.folder .out.hit{color:var(--red)}
+.folder .out.miss{color:var(--muted)}
+.folder .out.open{color:var(--faint);font-weight:400}
+.leads{margin-top:16px}
+.leads h3{font:800 16px var(--sans);margin:0 0 6px}
+.leads .folder{background:#f4f5f6}
+footer{margin-top:34px;padding-top:12px;border-top:1px solid var(--line);font-size:13px;color:var(--muted);max-width:110ch}
+@media (max-width:1180px){.board{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.board .net{grid-column:1 / -1;order:-1}}
+@media (max-width:760px){
+  .wrap{padding:16px 12px 30px}
+  header.mast{grid-template-columns:1fr}
+  .tally{justify-content:flex-start;gap:16px}.tally div{align-items:flex-start}.tally .l{text-align:left}.tally .n{font-size:34px}
+  .board{grid-template-columns:minmax(0,1fr)}
+  #net{height:400px}
+  #queue{max-height:none}
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header class="mast">
+  <div>
+    <div class="org"><b>Jamun Pay</b> · fraud operations · 1 Nov to 27 Dec 2026</div>
+    <h1 id="headline"></h1>
+    <p class="dek" id="dek"></p>
+  </div>
+  <div class="tally" id="tally"></div>
+</header>
+
+<section>
+  <h2 id="strip-h"></h2>
+  <p class="sub">Each bar is one day's fraud money that victims later reported. Red is the part that sat in the scorecard's 25 reviews; the black tick is what
+    the legacy team actually read. Pick a day to open its queue.</p>
+  <div id="strip"></div>
+</section>
+
+<div class="board">
+  <div class="col">
+    <div class="hd">
+      <h3 id="q-title"></h3>
+      <p id="q-sum"></p>
+      <div class="triage"><span id="q-tally"></span><button class="toggle" id="reveal" aria-pressed="false">Show what was reported later</button></div>
+    </div>
+    <div id="queue" role="list"></div>
+  </div>
+
+  <div class="col net">
+    <div class="hd">
+      <h3 id="n-title"></h3>
+      <p id="n-sub"></p>
+      <div class="net-tools"><button id="n-all">Open the whole linked group</button><button id="n-reset">Back to this account and its direct links</button>
+        <button id="n-money" aria-pressed="true">Hide money flows</button></div>
+    </div>
+    <div id="net-wrap"><svg id="net" role="img" aria-label="Linked accounts network"></svg><div class="empty-net" id="n-empty"></div></div>
+    <div class="key">
+      <span><svg width="12" height="12"><circle cx="6" cy="6" r="5.5" fill="#9aa3ad"/></svg>active account</span>
+      <span><svg width="12" height="12"><circle cx="6" cy="6" r="5.5" fill="#7a1a20"/></svg>frozen before this day</span>
+      <span><svg width="14" height="14"><circle cx="7" cy="7" r="5" fill="#9aa3ad" stroke="#c2262f" stroke-width="2.5"/></svg>payee in a review queue so far</span>
+      <span><svg width="14" height="14"><circle cx="7" cy="7" r="5" fill="#9aa3ad" stroke="#1b2027" stroke-width="1.2" stroke-dasharray="2 2"/></svg>has more links: click to open</span>
+      <span><svg width="26" height="8"><line x1="0" y1="4" x2="26" y2="4" stroke="#1b2027" stroke-width="1.6"/></svg>shared device</span>
+      <span><svg width="26" height="8"><line x1="0" y1="4" x2="26" y2="4" stroke="#1b2027" stroke-width="1.6" stroke-dasharray="7 3"/></svg>shared payout account</span>
+      <span><svg width="26" height="8"><line x1="0" y1="4" x2="26" y2="4" stroke="#1b2027" stroke-width="1.6" stroke-dasharray="2 3"/></svg>shared address</span>
+      <span><svg width="26" height="8"><line x1="0" y1="4" x2="22" y2="4" stroke="#35597a" stroke-width="1.6"/><path d="M20,1 L26,4 L20,7 z" fill="#35597a"/></svg>money sent in the 30 days before</span>
+    </div>
+  </div>
+
+  <div class="col">
+    <div class="hd"><h3>Case file</h3><p id="f-asof"></p></div>
+    <div id="file"></div>
+  </div>
+</div>
+
+<section>
+  <h2 id="m-title"></h2>
+  <p class="sub" id="m-sub"></p>
+  <div class="weeks" id="weeks"></div>
+  <div class="folders" id="folders"></div>
+  <div class="leads"><h3 id="l-title"></h3><p class="sub" id="l-sub"></p><div class="folders" id="leads"></div></div>
+</section>
+
+<footer id="foot"></footer>
+</div>
+
+<script>/*__D3__*/</script>
+<script>/*__DATA__*/</script>
+<script>
+(function () {
+"use strict";
+const B = window.BOARD;
+const W = B.window;
+const FL = B.flags;
+const SHORT = {wrong_pin: "wrong PIN in the last hour", security_event: "SIM change, reset or new device, 24 h",
+  complained_payee: "payee already has a complaint", payee_fan_in: "payee: 3+ senders in 7 days", payee_passthrough: "payee cashes out what it gets",
+  linked_payee: "payee linked to 2+ accounts", young_payee: "payee first seen under 60 days ago", large: "Rs 5,000 or more",
+  night: "midnight to 5 am", unusual_amount: "5x the payer's usual amount", new_device: "payer on a new device"};
+const RULES = {R01_HIGH_VALUE_25K: "Rs 25,000+", R02_NIGHT_5K: "night, Rs 5,000+", R03_VELOCITY_3_IN_1H: "3 in an hour", R04_NEW_DEVICE_2K: "new device, Rs 2,000+", R05_NEW_PAYEE_10K: "new payee, Rs 10,000+"};
+
+// ---------- helpers
+const inr = n => { n = Math.round(n); const s = String(Math.abs(n)); let out = s.slice(-3), rest = s.slice(0, -3);
+  while (rest.length > 2) { out = rest.slice(-2) + "," + out; rest = rest.slice(0, -2); } return (n < 0 ? "-" : "") + (rest ? rest + "," + out : out); };
+const rs = n => "Rs " + inr(n);
+const lakh = n => "Rs " + (n / 1e5).toFixed(1) + " lakh";
+const pct = (x, d = 1) => (100 * x).toFixed(d) + "%";
+const MON = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
+const DOW = ["Sunday","Monday","Tuesday","Wednesday","Thursday","Friday","Saturday"];
+const dparts = s => s.slice(0, 10).split("-").map(Number);
+const dshort = s => { const [y, m, d] = dparts(s); return d + " " + MON[m - 1]; };
+const dlong = s => { const [y, m, d] = dparts(s); return DOW[new Date(Date.UTC(y, m - 1, d)).getUTCDay()] + " " + d + " " + MON[m - 1]; };
+const addDays = (s, k) => { const [y, m, d] = dparts(s); const t = new Date(Date.UTC(y, m - 1, d + k)); return t.toISOString().slice(0, 10); };
+const daysBetween = (a, b) => (Date.parse(b.slice(0, 10)) - Date.parse(a.slice(0, 10))) / 864e5;
+const el = (tag, cls, html) => { const e = document.createElement(tag); if (cls) e.className = cls; if (html != null) e.innerHTML = html; return e; };
+const esc = s => String(s).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;"}[c]));
+const store = { get(k, d) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (e) { return d; } },
+                set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} } };
+
+// ---------- unpack
+const ACC = B.accounts.map(a => ({id: a[0], first: a[1], city: a[2], kyc: a[3], qa: a[4] === 1, freeze: a[5], reason: a[6]}));
+const DAYS = B.days.map(r => ({d: r[0], payments: r[1], fraud_n: r[2], fraud: r[3], sc: r[4], sc_n: r[5], op: r[6], cl: r[7], alerts: r[8], unread: r[9]}));
+const DAYIX = new Map(DAYS.map((d, i) => [d.d, i]));
+const Q = B.queue.map(r => ({d: r[0], id: r[1], ts: r[2], ch: r[3], payer: r[4], payee: r[5], amt: r[6], pts: r[7], bits: r[8], rep: r[9], rep_ts: r[10],
+  alert: r[11], read: r[12], rules: r[13]}));
+const QBY = new Map(); Q.forEach(q => { if (!QBY.has(q.d)) QBY.set(q.d, []); QBY.get(q.d).push(q); });
+const LINKS = B.links.map(r => ({a: r[0], b: r[1], from: r[2], types: r[3]}));
+const ADJ = ACC.map(() => []); LINKS.forEach((l, i) => { ADJ[l.a].push(i); ADJ[l.b].push(i); });
+const EV = ACC.map(() => []); B.events.forEach(e => EV[e[0]].push({ts: e[1], kind: e[2], amt: e[3], other: e[4]}));
+const CP = ACC.map(() => []); B.complaints.forEach(c => CP[c[0]].push({ts: c[1], outcome: c[2]}));
+const MULE = B.mule.map(r => ({wk: r[0], acc: r[1], p: r[2], frozen: r[3], fz: r[4], mr: r[5], rr: r[6], age: r[7], in_n: r[8], in_amt: r[9], senders: r[10],
+  out24: r[11], h_out: r[12], comp: r[13], linked: r[14], gsize: r[15], gfrozen: r[16]}));
+const QPAYEE = new Map(); Q.forEach(q => { if (q.ch === "P2P" && q.payee >= 0) { if (!QPAYEE.has(q.payee)) QPAYEE.set(q.payee, []); QPAYEE.get(q.payee).push(q); } });
+const isLive = d => d >= W.live_start;
+
+// ---------- state
+const S = {day: null, active: 0, reveal: false, focus: null, open: new Set(), asof: null, money: true, week: B.mule_weeks[0],
+  triage: store.get("jamun-board-triage", {})};
+
+// ---------- masthead
+const H = B.headline;
+document.getElementById("headline").innerHTML =
+  `Twenty-five reviews a day caught <em>${pct(H.test_scorecard)}</em> of reported fraud money once the queue was ranked. In arrival order, the same team caught ${pct(H.test_operated)}.`;
+document.getElementById("dek").innerHTML =
+  `Test window 1 Nov to 6 Dec, scored once after the method was chosen on October: <b>${lakh(H.test_fraud_money)}</b> of fraud that victims later reported. ` +
+  `Removing QA accounts and reading the legacy alerts largest first would have caught ${pct(H.test_cleaned)}. One review in four in the scorecard's queue is fraud ` +
+  `(${pct(H.test_precision)}), against ${pct(H.test_precision_cleaned)} for the cleaned rules.`;
+document.getElementById("tally").innerHTML =
+  `<div><span class="n red">${pct(H.test_scorecard)}</span><span class="l">scorecard, 25 reviews a day</span></div>` +
+  `<div><span class="n">${pct(H.test_cleaned)}</span><span class="l">legacy rules, cleaned</span></div>` +
+  `<div><span class="n">${pct(H.test_operated)}</span><span class="l">legacy, as it was worked</span></div>`;
+
+// ---------- day strip
+function drawStrip() {
+  const box = document.getElementById("strip"); box.innerHTML = "";
+  const w = Math.max(320, box.clientWidth - 28), h = w < 600 ? 190 : 210, m = {t: 26, r: 6, b: 26, l: w < 600 ? 34 : 48};
+  const svg = d3.select(box).append("svg").attr("viewBox", `0 0 ${w} ${h}`).attr("aria-label", "Daily reported fraud money and what each queue caught");
+  const defs = svg.append("defs");
+  defs.append("pattern").attr("id", "hatch").attr("width", 5).attr("height", 5).attr("patternUnits", "userSpaceOnUse").attr("patternTransform", "rotate(45)")
+    .append("rect").attr("width", 2).attr("height", 5).attr("fill", "#c2262f").attr("opacity", .55);
+  const x = d3.scaleBand().domain(DAYS.map(d => d.d)).range([m.l, w - m.r]).paddingInner(w < 600 ? .12 : .22);
+  const y = d3.scaleLinear().domain([0, d3.max(DAYS, d => d.fraud) * 1.08]).range([h - m.b, m.t]).nice();
+  svg.append("g").selectAll("line").data(y.ticks(4)).join("line").attr("x1", m.l).attr("x2", w - m.r).attr("y1", y).attr("y2", y).attr("stroke", "#e3e6ea");
+  svg.append("g").selectAll("text").data(y.ticks(4)).join("text").attr("x", m.l - 6).attr("y", v => y(v) + 4).attr("text-anchor", "end")
+    .text(v => v === 0 ? "0" : (v / 1e5).toFixed(v % 1e5 ? 1 : 0) + (w < 600 ? "L" : " lakh"));
+  const g = svg.append("g").selectAll("g").data(DAYS).join("g").attr("class", "bar").attr("data-d", d => d.d).attr("transform", d => `translate(${x(d.d)},0)`)
+    .on("click", (e, d) => setDay(d.d));
+  g.append("rect").attr("y", m.t - 20).attr("height", h - m.b - m.t + 20).attr("width", x.bandwidth()).attr("fill", "transparent");
+  g.append("rect").attr("class", "tot").attr("y", d => y(d.fraud)).attr("height", d => y(0) - y(d.fraud)).attr("width", x.bandwidth()).attr("fill", "#cfd4da");
+  g.append("rect").attr("y", d => y(d.sc)).attr("height", d => y(0) - y(d.sc)).attr("width", x.bandwidth())
+    .attr("fill", d => isLive(d.d) ? "url(#hatch)" : "#c2262f");
+  g.append("rect").attr("y", d => y(d.op) - 1).attr("height", 2.5).attr("x", -1).attr("width", x.bandwidth() + 2).attr("fill", "#1b2027");
+  g.append("rect").attr("class", "sel").attr("y", h - m.b + 4).attr("height", 4).attr("width", x.bandwidth()).attr("fill", "transparent");
+  g.append("title").text(d => `${dlong(d.d)}: ${rs(d.fraud)} reported; scorecard queue held ${rs(d.sc)}; legacy team read ${rs(d.op)}`);
+  const x0 = x(W.start), x1 = x(W.test_end) + x.bandwidth(), x2 = x(W.live_start), x3 = x(W.end) + x.bandwidth();
+  svg.append("text").attr("class", "zone").attr("x", x0).attr("y", 12).text(w < 600 ? "Test: scored once" : "Test window, 1 Nov to 6 Dec: scored once, labels mature");
+  svg.append("text").attr("class", "zone").attr("x", x3).attr("y", 12).attr("text-anchor", "end").text(w < 600 ? "Live: reports arriving" : "Live, 7 to 27 Dec: reports still arriving");
+  svg.append("line").attr("x1", (x1 + x2) / 2).attr("x2", (x1 + x2) / 2).attr("y1", 4).attr("y2", h - m.b).attr("stroke", "#1b2027").attr("stroke-dasharray", "2 3");
+  const ends = w < 600 ? ["-01", "-14", "-27"] : ["-01", "-07", "-14", "-21", "-27"];
+  const ticks = DAYS.filter(d => ends.some(e => d.d.endsWith(e)) && !(w < 600 && d.d === "2026-11-27"));
+  svg.append("g").selectAll("text").data(ticks).join("text").attr("x", d => x(d.d) + x.bandwidth() / 2).attr("y", h - 6).attr("text-anchor", "middle").text(d => dshort(d.d));
+  markStrip();
+}
+function markStrip() {
+  d3.selectAll("#strip .bar .sel").attr("fill", d => d.d === S.day ? "#1b2027" : "transparent");
+  d3.selectAll("#strip .bar .tot").attr("stroke", d => d.d === S.day ? "#1b2027" : null).attr("stroke-width", 1.2);
+}
+function stripTitle() {
+  const t = DAYS.filter(d => d.d <= W.test_end), tot = d3.sum(t, d => d.fraud);
+  const more = t.filter(d => d.sc > d.op).length, less = t.filter(d => d.sc < d.op).length;
+  document.getElementById("strip-h").textContent =
+    `The ranked queue held more reported fraud money than the legacy team read on ${more} of the ${t.length} test days${less ? `, and less on ${less}` : ", and never less"}`;
+}
+
+// ---------- queue
+function setDay(d, keepFocus) {
+  S.day = d; S.active = 0;
+  const day = DAYS[DAYIX.get(d)], q = QBY.get(d);
+  document.getElementById("q-title").textContent = `${dlong(d)}: 25 payments to review`;
+  const live = isLive(d);
+  document.getElementById("q-sum").innerHTML = day.fraud_n === 0
+    ? `No payment made this day has been reported as fraud${live ? " so far" : ""}. The legacy engine raised ${day.alerts} alerts and ${day.unread} were never read.`
+    : `${live ? "Reported so far" : "Reported later"}: <b>${rs(day.fraud)}</b> in ${day.fraud_n} payment${day.fraud_n > 1 ? "s" : ""}. ` +
+      `This queue holds <b>${rs(day.sc)}</b> (${day.sc_n} of them). The legacy engine raised ${day.alerts} alerts, ${day.unread} never read, and the team caught ${rs(day.op)}.` +
+      (live ? " Reports for this day are still arriving, so these are floors." : "");
+  const box = document.getElementById("queue"); box.innerHTML = "";
+  q.forEach((p, i) => box.appendChild(caseCard(p, i)));
+  tallyQueue(); markStrip();
+  if (!keepFocus) { const p = q[0]; focusAccount(p.ch === "P2P" && p.payee >= 0 ? p.payee : p.payer, d, true); }
+  setActive(0, false);
+}
+function caseCard(p, i) {
+  const c = el("article", "case"); c.tabIndex = 0; c.setAttribute("role", "listitem");
+  c.dataset.i = i; c.dataset.id = p.id; c.dataset.rep = p.rep; if (S.triage[p.id]) c.dataset.t = S.triage[p.id];
+  const chips = FL.filter((f, k) => (p.bits >> k) & 1).map(f => `<li>${SHORT[f.k]}<i>+${f.points}</i></li>`).join("");
+  const payee = p.payee >= 0 ? `<span class="acc">${ACC[p.payee].id}</span>` : (p.ch === "BANK_WITHDRAWAL" ? "bank" : "merchant");
+  const rules = p.rules ? p.rules.split(" ").map(r => RULES[r] || r).join(", ") : "";
+  const legacy = !p.alert ? "No legacy rule fired on this payment" : p.read ? `Legacy alert (${rules}): read by the team` : `Legacy alert (${rules}): closed without being read`;
+  c.innerHTML = `<span class="rk">${String(i + 1).padStart(2, "0")}</span>
+    <div class="top"><span class="amt">${rs(p.amt)}</span><span class="pts${p.pts >= 20 ? " hot" : ""}">${p.pts} points</span></div>
+    <div class="meta">${p.ts.slice(11)} · ${p.ch === "BANK_WITHDRAWAL" ? "bank withdrawal" : p.ch} · <span class="acc">${ACC[p.payer].id}</span> to ${payee}</div>
+    <ul class="chips">${chips || "<li>no flags: ranked on amount</li>"}</ul>
+    <div class="legacy${p.alert && !p.read ? " unread" : ""}">${legacy}</div>
+    <div class="acts"><button data-t="fraud">Fraud</button><button data-t="clear">Clear</button><button data-t="esc">Escalate the payee</button></div>
+    ${p.rep ? `<span class="stamp">Reported ${dshort(p.rep_ts)}</span>` : `<span class="stamp none">No report</span>`}`;
+  c.addEventListener("click", e => {
+    const b = e.target.closest("button");
+    setActive(i, true);
+    if (b) triage(p.id, b.dataset.t);
+  });
+  c.addEventListener("focus", () => { if (S.active !== i) setActive(i, true); });
+  return c;
+}
+function setActive(i, moveNet) {
+  const q = QBY.get(S.day); if (i < 0 || i >= q.length) return;
+  S.active = i;
+  document.querySelectorAll("#queue .case").forEach(c => c.classList.toggle("active", +c.dataset.i === i));
+  if (moveNet) { const p = q[i]; focusAccount(p.ch === "P2P" && p.payee >= 0 ? p.payee : p.payer, S.day, true); }
+}
+function triage(id, t) {
+  const q = QBY.get(S.day), p = q.find(x => x.id === id); if (!p) return;
+  S.triage[id] = S.triage[id] === t ? undefined : t; if (!S.triage[id]) delete S.triage[id];
+  store.set("jamun-board-triage", S.triage);
+  const c = document.querySelector(`#queue .case[data-id="${id}"]`); if (c) { if (S.triage[id]) c.dataset.t = S.triage[id]; else delete c.dataset.t; }
+  if (t === "esc" && S.triage[id] && p.payee >= 0) { focusAccount(p.payee, S.day, true); }
+  tallyQueue();
+}
+function tallyQueue() {
+  const q = QBY.get(S.day), n = {fraud: 0, clear: 0, esc: 0};
+  q.forEach(p => { if (S.triage[p.id]) n[S.triage[p.id]]++; });
+  const left = q.length - n.fraud - n.clear - n.esc;
+  let s = `<b>${n.fraud}</b> fraud · <b>${n.clear}</b> cleared · <b>${n.esc}</b> escalated · ${left} to go`;
+  if (S.reveal) {
+    const marked = q.filter(p => S.triage[p.id] === "fraud" || S.triage[p.id] === "esc"), hit = marked.filter(p => p.rep).length, rep = q.filter(p => p.rep).length;
+    const cleared = q.filter(p => S.triage[p.id] === "clear" && p.rep).length;
+    s += marked.length || n.clear ? ` · <b>${hit} of ${marked.length}</b> you flagged were reported${cleared ? `, and ${cleared} you cleared were` : ""}` : ` · ${rep} of 25 were reported`;
+  }
+  document.getElementById("q-tally").innerHTML = s;
+  document.getElementById("queue").dataset.summary = JSON.stringify({...n, left});
+}
+document.getElementById("reveal").addEventListener("click", e => {
+  S.reveal = !S.reveal; e.currentTarget.setAttribute("aria-pressed", S.reveal);
+  document.getElementById("queue").classList.toggle("reveal", S.reveal); tallyQueue();
+});
+document.addEventListener("keydown", e => {
+  if (e.target.closest && e.target.closest("input,textarea")) return;
+  const k = e.key.toLowerCase();
+  if (k === "j" || (k === "arrowdown" && e.target.closest && e.target.closest("#queue"))) { e.preventDefault(); setActive(S.active + 1, true); document.querySelector(`#queue .case[data-i="${S.active}"]`).focus(); }
+  else if (k === "k" || (k === "arrowup" && e.target.closest && e.target.closest("#queue"))) { e.preventDefault(); setActive(S.active - 1, true); document.querySelector(`#queue .case[data-i="${S.active}"]`).focus(); }
+  else if (k === "f" || k === "c" || k === "e") { const p = QBY.get(S.day)[S.active]; if (p) triage(p.id, {f: "fraud", c: "clear", e: "esc"}[k]); }
+  else if (k === "arrowleft" && !e.target.closest("#queue")) { const i = DAYIX.get(S.day); if (i > 0) setDay(DAYS[i - 1].d); }
+  else if (k === "arrowright" && !e.target.closest("#queue")) { const i = DAYIX.get(S.day); if (i < DAYS.length - 1) setDay(DAYS[i + 1].d); }
+});
+
+// ---------- network
+const knownLinks = (a, asof) => ADJ[a].filter(i => LINKS[i].from < asof);
+function component(a, asof) {
+  const seen = new Set([a]), st = [a];
+  while (st.length) { const x = st.pop(); knownLinks(x, asof).forEach(i => { const l = LINKS[i], y = l.a === x ? l.b : l.a; if (!seen.has(y)) { seen.add(y); st.push(y); } }); }
+  return seen;
+}
+function acctAt(a, asof) {
+  const lo7 = addDays(asof, -7), lo30 = addDays(asof, -30), ev = EV[a];
+  const r = {in7: 0, in7amt: 0, senders: new Set(), out7: 0, out7amt: 0, wd7: 0, in30amt: 0};
+  ev.forEach(e => { if (e.ts >= asof) return;
+    if (e.kind === "in" && e.ts >= lo30) r.in30amt += e.amt;
+    if (e.ts < lo7) return;
+    if (e.kind === "in") { r.in7++; r.in7amt += e.amt; if (e.other >= 0) r.senders.add(e.other); }
+    else if (e.kind === "out") { r.out7++; r.out7amt += e.amt; } else r.wd7 += e.amt; });
+  const cp = CP[a].filter(c => c.ts < asof);
+  const frozen = ACC[a].freeze && ACC[a].freeze < asof;
+  return {...r, senders: r.senders.size, complaints: cp.length, confirmed: cp.filter(c => c.outcome === "CONFIRMED").length, frozen};
+}
+let sim = null, nodesById = new Map();
+function focusAccount(a, asof, openAll) {
+  const changedDay = S.asof !== asof;
+  S.focus = a; S.asof = asof;
+  if (changedDay || openAll === false) S.open = new Set();
+  S.open.add(a);
+  if (openAll) component(a, asof).forEach(x => S.open.add(x));
+  drawNet(); drawFile();
+}
+function drawNet() {
+  const a = S.focus, asof = S.asof, svg = d3.select("#net");
+  const shown = new Set(S.open);
+  S.open.forEach(x => knownLinks(x, asof).forEach(i => { shown.add(LINKS[i].a); shown.add(LINKS[i].b); }));
+  const comp = component(a, asof);
+  const links = LINKS.filter(l => l.from < asof && shown.has(l.a) && shown.has(l.b));
+  const lo30 = addDays(asof, -30), flows = new Map();
+  if (S.money) shown.forEach(x => EV[x].forEach(e => { if (e.kind === "out" && e.other >= 0 && shown.has(e.other) && e.ts < asof && e.ts >= lo30) {
+    const k = x + ">" + e.other, f = flows.get(k) || {s: x, t: e.other, n: 0, amt: 0}; f.n++; f.amt += e.amt; flows.set(k, f); } }));
+  document.getElementById("n-title").textContent = `${ACC[a].id}: ${comp.size > 1 ? `one of ${comp.size} linked accounts` : "no shared device, address or payout account"}, as known at the start of ${dlong(asof)}`;
+  const frozenIn = [...comp].filter(x => ACC[x].freeze && ACC[x].freeze < asof).length;
+  const hidden = comp.size - [...shown].filter(x => comp.has(x)).length;
+  document.getElementById("n-sub").innerHTML = comp.size > 1
+    ? `${frozenIn ? `<b>${frozenIn}</b> of them already frozen. ` : "None of them frozen yet. "}Showing ${shown.size} account${shown.size > 1 ? "s" : ""}${hidden ? `; ${hidden} more in the group, one or more links away` : ""}. Click an account to open its file and its links.`
+    : `The payee-side signals on its card come from its own money: who sends it money and how fast it leaves.`;
+  document.getElementById("n-all").disabled = hidden === 0;
+  document.getElementById("n-empty").textContent = "";
+  const W_ = document.getElementById("net").clientWidth || 700, H_ = document.getElementById("net").clientHeight || 600;
+  svg.attr("viewBox", `0 0 ${W_} ${H_}`);
+  const old = nodesById; nodesById = new Map();
+  const nodes = [...shown].map(x => { const o = old.get(x); const at = acctAt(x, asof);
+    const n = o ? Object.assign(o, {at}) : {id: x, at, x: W_ / 2 + (Math.random() - .5) * 80, y: H_ / 2 + (Math.random() - .5) * 80};
+    if (x === a && !o) { n.x = W_ / 2; n.y = H_ / 2; } nodesById.set(x, n); return n; });
+  const ld = links.map(l => ({source: nodesById.get(l.a), target: nodesById.get(l.b), types: l.types}));
+  const fd = [...flows.values()].map(f => ({source: nodesById.get(f.s), target: nodesById.get(f.t), n: f.n, amt: f.amt}));
+  svg.selectAll("*").remove();
+  svg.append("defs").append("marker").attr("id", "arr").attr("viewBox", "0 0 10 10").attr("refX", 9).attr("refY", 5).attr("markerWidth", 6).attr("markerHeight", 6)
+    .attr("orient", "auto-start-reverse").append("path").attr("d", "M0,0 L10,5 L0,10 z").attr("fill", "#35597a");
+  const dash = t => t.includes("device") ? null : t.includes("payout") ? "7 3" : "2 3";
+  const lk = svg.append("g").selectAll("line").data(ld).join("line").attr("class", "lk")
+    .attr("stroke-width", d => d.types.includes("+") ? 2.6 : 1.6).attr("stroke-dasharray", d => dash(d.types));
+  lk.append("title").text(d => `${ACC[d.source.id].id} and ${ACC[d.target.id].id} share: ${d.types.replace(/\+/g, ", ")}`);
+  const mn = svg.append("g").selectAll("path").data(fd).join("path").attr("class", "mn").attr("marker-end", "url(#arr)")
+    .attr("stroke-width", d => Math.min(5, 1 + Math.sqrt(d.amt / 20000)));
+  mn.append("title").text(d => `${ACC[d.source.id].id} sent ${ACC[d.target.id].id} ${rs(d.amt)} in ${d.n} payment${d.n > 1 ? "s" : ""}, 30 days before`);
+  const qd = x => (QPAYEE.get(x) || []).some(q => q.d <= asof);
+  const nd = svg.append("g").selectAll("g").data(nodes, d => d.id).join("g")
+    .attr("class", d => ["nd", d.at.frozen ? "frozen" : "active", qd(d.id) ? "queued" : "", d.id === a ? "focus" : "",
+      !S.open.has(d.id) && knownLinks(d.id, asof).some(i => !shown.has(LINKS[i].a) || !shown.has(LINKS[i].b)) ? "more" : ""].join(" "))
+    .attr("data-acc", d => ACC[d.id].id)
+    .on("click", (e, d) => { S.open.add(d.id); S.focus = d.id; drawNet(); drawFile(); });
+  const rad = d => Math.min(20, 6 + 2.4 * Math.sqrt(d.at.in30amt / 10000));
+  nd.append("circle").attr("r", rad);
+  nd.append("text").attr("x", d => rad(d) + 3).attr("y", 4).text(d => ACC[d.id].id.slice(-5));
+  nd.append("title").text(d => `${ACC[d.id].id}${d.at.frozen ? " (frozen)" : ""}: received ${rs(d.at.in30amt)} in the 30 days before`);
+  nd.call(d3.drag().on("start", (e, d) => { if (!e.active) sim.alphaTarget(.2).restart(); d.fx = d.x; d.fy = d.y; })
+    .on("drag", (e, d) => { d.fx = e.x; d.fy = e.y; }).on("end", (e, d) => { if (!e.active) sim.alphaTarget(0); d.fx = null; d.fy = null; }));
+  if (sim) sim.stop();
+  sim = d3.forceSimulation(nodes)
+    .force("link", d3.forceLink(ld).distance(W_ < 500 ? 80 : 120).strength(.5))
+    .force("flow", d3.forceLink(fd).distance(110).strength(.05))
+    .force("charge", d3.forceManyBody().strength(W_ < 500 ? -260 : -480))
+    .force("x", d3.forceX(W_ / 2).strength(.05)).force("y", d3.forceY(H_ / 2).strength(.07))
+    .force("collide", d3.forceCollide().radius(d => rad(d) + 16))
+    .on("tick", () => {
+      nodes.forEach(n => { n.x = Math.max(16, Math.min(W_ - 60, n.x)); n.y = Math.max(16, Math.min(H_ - 16, n.y)); });
+      lk.attr("x1", d => d.source.x).attr("y1", d => d.source.y).attr("x2", d => d.target.x).attr("y2", d => d.target.y);
+      mn.attr("d", d => { const dx = d.target.x - d.source.x, dy = d.target.y - d.source.y, L = Math.hypot(dx, dy) || 1, r = rad(d.target) + 3;
+        const tx = d.target.x - dx / L * r, ty = d.target.y - dy / L * r;
+        return `M${d.source.x},${d.source.y} Q${(d.source.x + tx) / 2 - dy * .18},${(d.source.y + ty) / 2 + dx * .18} ${tx},${ty}`; });
+      nd.attr("transform", d => `translate(${d.x},${d.y})`);
+    });
+  document.getElementById("net").dataset.nodes = nodes.length;
+  document.getElementById("net").dataset.focus = ACC[a].id;
+}
+document.getElementById("n-all").addEventListener("click", () => focusAccount(S.focus, S.asof, true));
+document.getElementById("n-reset").addEventListener("click", () => { S.open = new Set([S.focus]); drawNet(); });
+document.getElementById("n-money").addEventListener("click", e => { S.money = !S.money; e.currentTarget.textContent = S.money ? "Hide money flows" : "Show money flows";
+  e.currentTarget.setAttribute("aria-pressed", S.money); drawNet(); });
+
+// ---------- case file
+function drawFile() {
+  const a = S.focus, asof = S.asof, A = ACC[a], at = acctAt(a, asof), comp = component(a, asof);
+  document.getElementById("f-asof").textContent = `As known at the start of ${dlong(asof)}`;
+  const frozenIn = [...comp].filter(x => x !== a && ACC[x].freeze && ACC[x].freeze < asof).length;
+  const age = A.first ? Math.floor(daysBetween(A.first, asof)) : null;
+  const inQ = (QPAYEE.get(a) || []).filter(q => q.d <= asof);
+  const mw = MULE.filter(m => m.acc === a && m.wk <= asof);
+  const status = at.frozen ? `<span class="status frozen">Frozen ${dshort(A.freeze)}: ${A.reason.replace(/_/g, " ").toLowerCase()}</span>` : `<span class="status">Active</span>`;
+  const share = at.in7amt > 0 ? ` (${pct(Math.min(1, at.wd7 / at.in7amt), 0)} of what came in)` : "";
+  let h = `<div class="id">${A.id}</div>${status}${A.qa ? ` <span class="status">internal QA account</span>` : ""}
+    <dl>
+      <dt>First seen</dt><dd>${A.first ? `${dshort(A.first)} ${A.first.slice(0, 4)}, ${age} day${age === 1 ? "" : "s"} before` : "not known"}</dd>
+      <dt>City, KYC</dt><dd>${A.city || "not known"}${A.kyc ? ", " + ({FULL: "full KYC", MIN: "minimum KYC", INTERNAL: "internal"}[A.kyc] || A.kyc) : ""}</dd>
+      <dt>Received, 7 days</dt><dd>${at.in7 ? `${rs(at.in7amt)} in ${at.in7} payment${at.in7 > 1 ? "s" : ""} from ${at.senders} sender${at.senders > 1 ? "s" : ""}` : "nothing"}</dd>
+      <dt>Sent on, 7 days</dt><dd>${at.out7 ? `${rs(at.out7amt)} in ${at.out7} P2P payment${at.out7 > 1 ? "s" : ""}` : "nothing"}</dd>
+      <dt>To a bank, 7 days</dt><dd>${at.wd7 ? rs(at.wd7) + share : "nothing"}</dd>
+      <dt>Complaints</dt><dd>${at.complaints ? `${at.complaints} about money it received, ${at.confirmed} confirmed` : "none about money it received"}</dd>
+      <dt>Linked group</dt><dd>${comp.size > 1 ? `${comp.size} accounts, ${knownLinks(a, asof).length} direct link${knownLinks(a, asof).length > 1 ? "s" : ""}; ${frozenIn} other${frozenIn === 1 ? "" : "s"} frozen` : "none known"}</dd>
+    </dl>`;
+  if (inQ.length) h += `<h4>In the review queue</h4><ul>${inQ.slice(-4).map(q => `<li>${dshort(q.d)}: ${rs(q.amt)} from ${ACC[q.payer].id}, ${q.pts} points${q.rep && q.rep_ts < asof ? ", reported" : ""}</li>`).join("")}${inQ.length > 4 ? `<li>and ${inQ.length - 4} earlier</li>` : ""}</ul>`;
+  if (mw.length) h += `<h4>In the mule queue</h4><ul>${mw.map(m => `<li>week of ${dshort(m.wk)}: ${m.mr > 0 ? `model opened it (rank ${m.mr}, score ${m.p.toFixed(3)})` : `linked rule lead (rank ${m.rr}), not opened by the model`}</li>`).join("")}</ul>`;
+  h += `<p class="note">Everything here is what an investigator could see that morning: payments, complaints, freezes and links before the start of the day.</p>`;
+  document.getElementById("file").innerHTML = h;
+}
+
+// ---------- mule queue
+function drawMule() {
+  const ms = B.mule_summary;
+  document.getElementById("m-title").textContent =
+    `Mule queue: ${ms.nov_frozen} of the ${ms.nov_opened} accounts the model opened in November were frozen as mules within 28 days`;
+  document.getElementById("m-sub").innerHTML =
+    `Every Monday investigators open 10 accounts, picked by logistic regression on the account snapshot (refitted on snapshots to 28 Sep). ` +
+    `The linked rule (linked to a frozen mule, then pass-through, then money received) found ${ms.nov_rule_frozen} of its ${ms.nov_rule_opened}; ` +
+    `the two lists shared ${ms.nov_overlap} accounts. December's outcomes are not known yet: the 28-day window runs past 28 Dec. Open a folder to see the account's network.`;
+  const wb = document.getElementById("weeks"); wb.innerHTML = "";
+  B.mule_weeks.forEach(w => { const b = el("button", "", `Week of ${dshort(w)}${w >= B.mule_mature_before ? ' <span class="live">open</span>' : ""}`);
+    b.dataset.w = w; b.setAttribute("aria-pressed", w === S.week); b.addEventListener("click", () => { S.week = w; drawMule(); }); wb.appendChild(b); });
+  const rows = MULE.filter(m => m.wk === S.week), mature = S.week < B.mule_mature_before;
+  const model = rows.filter(m => m.mr > 0).sort((x, y) => x.mr - y.mr);
+  const leads = rows.filter(m => m.mr < 0 && m.rr > 0).sort((x, y) => x.rr - y.rr);
+  const openedBefore = new Map(); MULE.forEach(m => { if (m.mr > 0 && m.wk < S.week && !openedBefore.has(m.acc)) openedBefore.set(m.acc, m.wk); });
+  const folder = (m, tab) => {
+    const f = el("div", "folder"); f.tabIndex = 0; f.dataset.tab = tab; f.dataset.acc = ACC[m.acc].id;
+    const out = !mature ? `<div class="out open">outcome not known yet</div>`
+      : m.frozen ? `<div class="out hit">Frozen as a mule ${dshort(m.fz)}, ${Math.round(daysBetween(m.wk, m.fz))} days later</div>`
+      : `<div class="out miss">Not frozen within 28 days</div>`;
+    f.innerHTML = `<div class="id">${ACC[m.acc].id}</div>
+      <div class="p">model score <b>${m.p.toFixed(3)}</b> · first seen ${Math.round(m.age)} days before</div>
+      <div class="facts">${m.in_n ? `Received ${rs(m.in_amt)} from ${m.senders} sender${m.senders > 1 ? "s" : ""} in 7 days` : "Nothing received in 7 days"}${m.h_out >= 0 ? `; money left a median ${m.h_out < 48 ? m.h_out.toFixed(1) + " h" : Math.round(m.h_out / 24) + " days"} after it arrived` : ""}.
+        ${m.gsize > 1 ? `In a linked group of ${m.gsize}${m.gfrozen ? `, ${m.gfrozen} frozen` : ""}.` : "No linked accounts."}${m.comp ? ` ${m.comp} complaint${m.comp > 1 ? "s" : ""}.` : ""}</div>${out}`;
+    const go = () => { focusAccount(m.acc, m.wk, true); document.querySelector(".board").scrollIntoView({behavior: "smooth", block: "start"}); };
+    f.addEventListener("click", go); f.addEventListener("keydown", e => { if (e.key === "Enter") go(); });
+    return f;
+  };
+  const fb = document.getElementById("folders"); fb.innerHTML = "";
+  model.forEach(m => fb.appendChild(folder(m, `Model ${m.mr}`)));
+  const hits = model.filter(m => m.frozen).length;
+  fb.dataset.n = model.length;
+  document.getElementById("l-title").textContent = leads.length
+    ? `${leads.length} of the linked rule's 10 leads this week were not in the model's list` : "The linked rule's leads this week were all in the model's list";
+  const lh = leads.filter(m => m.frozen).length;
+  document.getElementById("l-sub").textContent = mature
+    ? `This week the model's 10 produced ${hits} mule freeze${hits === 1 ? "" : "s"} within 28 days; these leads produced ${lh}. A lead frozen later than 28 days, or never, can still be a mule: the freeze is the investigators' decision, not the truth.`
+    : "Keeping a few weekly slots for these leads is how the queue learns about mules investigators would not have found on their own.";
+  const lb = document.getElementById("leads"); lb.innerHTML = "";
+  leads.forEach(m => lb.appendChild(folder(m, openedBefore.has(m.acc) ? `Rule ${m.rr} · model opened it ${dshort(openedBefore.get(m.acc))}` : `Rule ${m.rr}`)));
+}
+
+// ---------- footer
+document.getElementById("foot").innerHTML =
+  `Synthetic data: Jamun Pay is a fictional wallet and every account is generated. Labels are victim reports and analyst confirmations as known on ${dshort(W.labels_asof)} 2026. ` +
+  `The scorecard's points were fitted on payments to 10 Oct with labels known by 31 Oct, the model a team going live on 1 Nov would have had, and it is not refitted after that. ` +
+  `Built by <code>src/dashboard.py</code> from <code>sql/60_dashboard.sql</code>; ${B.checks.passed} of ${B.checks.of} tie-out checks against the published results passed before this page was written. ` +
+  `Keys: J and K move through the queue, F, C and E triage, the arrow keys change the day.`;
+
+// ---------- start
+stripTitle(); drawStrip(); drawMule();
+setDay(DAYS.filter(d => d.d <= W.test_end).reduce((a, b) => b.fraud > a.fraud ? b : a).d);
+let rz; window.addEventListener("resize", () => { clearTimeout(rz); rz = setTimeout(() => { drawStrip(); drawNet(); }, 150); });
+
+window.__board = {
+  state: () => ({day: S.day, focus: ACC[S.focus].id, asof: S.asof, nodes: +document.getElementById("net").dataset.nodes, open: S.open.size,
+    queue: QBY.get(S.day).map(q => q.id), summary: JSON.parse(document.getElementById("queue").dataset.summary), week: S.week}),
+  days: DAYS.map(d => d.d), weeks: B.mule_weeks,
+  day: d => { setDay(d); return window.__board.state(); },
+  pick: i => { setActive(i, true); return window.__board.state(); },
+  triage: (id, t) => { triage(id, t); return window.__board.state(); },
+  focus: (id, asof, all) => { focusAccount(ACC.findIndex(a => a.id === id), asof || S.day, !!all); return window.__board.state(); },
+  openAll: () => { focusAccount(S.focus, S.asof, true); return window.__board.state(); },
+  week: w => { S.week = w; drawMule(); return window.__board.state(); },
+  reveal: on => { if (S.reveal !== on) document.getElementById("reveal").click(); return window.__board.state(); },
+  clearTriage: () => { S.triage = {}; store.set("jamun-board-triage", {}); setDay(S.day, true); return window.__board.state(); },
+  component: (id, asof) => component(ACC.findIndex(a => a.id === id), asof).size,
+};
+})();
+</script>
+</body>
+</html>

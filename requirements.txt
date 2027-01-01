@@ -9,3 +9,4 @@ scikit-learn>=1.4
 nbclient>=0.10
 nbformat>=5.9
 ipykernel>=6.29
+playwright>=1.45   # browser check of the dashboard only
