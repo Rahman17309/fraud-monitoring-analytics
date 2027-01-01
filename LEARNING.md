@@ -301,3 +301,57 @@ and keep a few slots each week for rule leads, so the next model learns from new
 A: Three things. The data is generated, so the signals are cleaner than a real fraud team would see. Fraudsters adapt to whatever is
 deployed, which a static test cannot show. And the account decision rule was written after the candidates were built, so the
 November account result is weaker evidence than the payment test, which followed a rule fixed on day 1.
+
+## Day 5 (Fri 1 Jan 2027): the investigation board
+
+### What I did
+- Built a one-file dashboard for the people who act on the scores: each day's 25 payments as case files with triage buttons, the
+  linked-account network as known that morning, and the weekly mule queue beside the rule's leads the model skipped.
+- Wrote the board's tables in SQL (`sql/60_dashboard.sql`): QUALIFY for each day's top 25, running totals with window frames, links
+  and events kept with their timestamps so the page can show any day as it looked then.
+- Tied the page to the published results before writing it: the test VDR@25 for all three queues, precision, the weekly shares,
+  the November mule queue and the linked groups (networkx against the recursive CTE) all match. 13 of 13 checks.
+- Checked the page in headless Chromium: all 57 days and 8 weeks render, the network opens whole groups, triage works, no
+  JavaScript errors and no sideways scroll at 390 px. 13 of 13 checks.
+- Used a new design for this project: investigation board, cool grey with red for fraud only, Archivo and Archivo Narrow, d3-force.
+
+### Key concepts
+- **A dashboard is a report on the published numbers, not a new analysis.** The board re-applies the chosen methods with the
+  same dates; nothing is refitted or tuned. If its totals do not equal the notebook's, one of them is wrong, so the build stops.
+- **Point-in-time views in the interface too.** The feature mart never used the future; the board must not either. Links carry
+  `valid_from`, freezes a timestamp, and every case-file number is computed from events before the start of the chosen day.
+- **Replay as a training tool.** Hiding the outcome, letting an analyst triage, then revealing what was reported later turns the
+  board into a calibration exercise for reviewers, with no extra data.
+- **Graph views need a reason to exist.** The network earns its place because the strongest payee signals are about groups
+  (linked to a frozen mule, fan-in, money passing between linked accounts), which a table shows badly.
+- **Showing the model's blind spot next to its output.** Putting the rule's leads beside the model's 10 makes the label bias from
+  day 4 visible to the people deciding, not just to the analyst who wrote the notebook.
+- **Tie-out and browser checks as gates.** The page is only written after the data checks pass, and the screenshot script exits
+  non-zero on any JavaScript error, so a broken board cannot be committed quietly.
+
+### Interview Q&A
+
+**Q: How do you make sure a dashboard shows the same numbers as your analysis?**
+A: The build re-creates the headline results from the dashboard's own tables and compares them with the files the notebook wrote:
+97.9%, 63.6% and 45.3% of test fraud money for the three queues, 26.3% precision, each test week, 17 of 50 mule freezes. If any
+differs, the script exits before writing the page. A separate browser check confirms the page displays those same numbers.
+
+**Q: Why a network view for fraud?**
+A: Because mules work in rings. A payee that shares a phone and payout account with four frozen accounts is a lead no single
+payment shows. In the week of 2 Nov the linked rule's top lead had 15 complaints and sat in a group of 5 with 4 frozen, yet the
+model scored it 0.001 because it had received nothing that week. The answer key says it is a mule; investigators never froze it.
+
+**Q: What does "as known that morning" mean in practice?**
+A: Every element is filtered to events before the start of the chosen day: links by when they first appeared, freezes by their
+time, complaints by when they were filed. Without that, a replay of 2 Nov would show freezes from 20 Nov and look far more obvious
+than it was, which is hindsight bias built into a tool.
+
+**Q: The board shows live days whose labels are not mature. Is that misleading?**
+A: It would be if they looked the same. Live days are hatched in the strip and their summaries say "reported so far" and call the
+figures floors. On 7 to 27 Dec the scorecard's queue holds 94.4% of the Rs 18.6 lakh reported so far; that number will move as
+reports arrive, so it is not used to judge the method.
+
+**Q: How would this go to production?**
+A: The SQL tables become scheduled jobs on the warehouse, refreshed each morning; the scorecard and mule model run as a daily
+and weekly batch; the page reads from those tables instead of an embedded payload. The two check scripts become tests in the
+pipeline, and triage decisions get written back as labels, which also fixes part of the label bias.
