@@ -103,3 +103,18 @@ pending. A ring is frozen 3 to 10 days after its fourth confirmed complaint, and
 **Legacy rules.** R01 amount at least Rs 25,000; R02 midnight to 5 am and at least Rs 5,000; R03 three or more outgoing payments in an
 hour; R04 at least Rs 2,000 within 24 hours of a new device; R05 at least Rs 10,000 to a person never paid before. Two analysts review
 25 alerted transactions a day in arrival order and confirm 90% of the fraud they see; the rest close unreviewed.
+
+## Dashboard tables (day 5, `sql/60_dashboard.sql`)
+Built by `src/dashboard.py` for 1 Nov to 27 Dec (test and live windows), labels as known on 28 Dec. Not saved to disk: they live
+in DuckDB while the page is built, and the page carries them as compact arrays.
+
+| Table | Grain | Columns |
+|---|---|---|
+| `scored` (from Python) | payment | `score` (scorecard points + amount / 1e7, the ranking), `points`, `flag_bits` (one bit per flag, in the card's order) |
+| `mule_board` (from Python) | Monday x account | the 10 accounts the logistic model opened and the linked rule's 10 leads, with the model score, both ranks, the snapshot features shown on the folder and `frozen_in_window` |
+| `board_queue` | day x rank (25 a day) | payment, payer, payee, amount, points, flags, `reported` and `reported_ts` (confirmed report before 28 Dec), `legacy_alert`, `legacy_reviewed`, `legacy_rules` |
+| `board_days` | day | payments, reported fraud count and money, money caught by the scorecard's 25, by the legacy queue as operated and as cleaned, legacy alerts and alerts closed unread, running totals |
+| `board_universe` / `board_accounts` | account | every linked account, queue payer and P2P payee, and mule-queue account; first seen, city, KYC level, QA flag, first freeze and its reason |
+| `board_links` | account pair | `valid_from` (when the link became known) and the link types; the page draws a link only if it was known before the chosen day |
+| `board_events` | payment | from 2 Oct: P2P received (`in`), P2P sent (`out`) and bank withdrawals (`wd`) for every board account, for the case file and money arrows |
+| `board_complaints` | report | complaints about money an account received, with when the report arrived and its outcome |

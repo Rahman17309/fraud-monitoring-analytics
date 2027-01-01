@@ -5,10 +5,12 @@ and the money leaves through mule accounts that cash out within hours. Its five-
 analysts can read, so whether an alert is reviewed depends on what time it fired. This project rebuilds monitoring around that
 constraint: rules, anomaly detection and a network of linked accounts, judged by how much fraud money 25 reviews a day can catch.
 
-> **Status: in progress, day 4 of 7 (28 Dec 2026 to 3 Jan 2027).** Done: data, cleaning, validation, the monitoring design,
-> exploratory analysis, a point-in-time feature mart with a leakage test, the legacy baselines, and today the two scores: a payment
-> scorecard that replaces the legacy queue (chosen on October, tested once on November) and a weekly mule queue. Next: the
-> investigation-board dashboard.
+> **Status: in progress, day 5 of 7 (28 Dec 2026 to 3 Jan 2027).** Done: data, cleaning, validation, the monitoring design,
+> exploratory analysis, a point-in-time feature mart with a leakage test, the legacy baselines, the two scores (a payment scorecard
+> chosen on October and tested once on November, and a weekly mule queue), and today the investigation board. Next: rupee impact
+> sizing, recommendations and the case study.
+
+**[Open the investigation board](dashboard/jamun_investigation_board.html)** (one self-contained file; download and open it in a browser).
 
 ## The business questions
 1. **Fraud operations:** which 25 payments should the analysts review each day to stop the most fraud money?
@@ -197,6 +199,52 @@ plan's rule picks the model; the recommendation on Saturday will be to keep some
 freezes the model learns from stop being only the ones investigators already find. The account rule was written on day 4, after the
 candidates were built (see the plan), so this result is weaker evidence than the payment test.
 
+## The investigation board (day 5)
+
+![Investigation board](images/05_board.png)
+
+[`dashboard/jamun_investigation_board.html`](dashboard/jamun_investigation_board.html) is what the two analysts and the
+investigations team would open each morning, replayed for every day from 1 Nov to 27 Dec. It is one file with no external requests
+(d3 and the Archivo fonts are inlined). `src/dashboard.py` builds its tables with [`sql/60_dashboard.sql`](sql/60_dashboard.sql),
+re-creates the published test results from them, and writes the page only if all 13 checks pass
+([`dashboard/checks.json`](dashboard/checks.json)); `src/screenshot_dashboard.py` then opens it in headless Chromium and runs 13 more
+([`dashboard/browser_check.json`](dashboard/browser_check.json)).
+
+| What the board shows | Number |
+|---|---|
+| Test window (1 Nov to 6 Dec) re-created from the board's own tables: scorecard / cleaned legacy / as operated | **97.9%** / 63.6% / 45.3%, equal to `payment_method_scores.csv` |
+| Test days on which the ranked queue held more reported fraud money than the legacy team actually read | **28 of 36**; the same on 8 (3 with no reported fraud, 5 where both caught all of it), less on none |
+| Legacy alerts in the test window | 33.2 a day; 49.2% closed without being read |
+| 1 Dec, the test day with the most reported fraud | Rs 2,87,913 in 14 payments, **all 14 in the scorecard's 25**; the legacy team read 18 of 69 alerts and caught Rs 44,031 |
+| Live window (7 to 27 Dec), reports so far (not mature, so floors) | scorecard queue holds 94.4% of the Rs 18.6 lakh reported, the legacy team read 59.3% |
+| Mule queue weeks with any freeze within 28 days, November | 2 of 5 (9 and 8 of 10); the other three weeks 0 |
+
+**How it works.** A day strip across the top shows each day's reported fraud money, the part the scorecard's 25 held (red) and what
+the legacy team read (black tick); live days are hatched because their reports are still arriving. Picking a day opens its queue as
+25 case files: amount, time, payer and payee, every flag with its points, what the legacy engine did with the same payment, and
+Fraud / Clear / Escalate buttons (or the J, K, F, C and E keys). "Show what was reported later" stamps the payments that victims
+reported, so the queue can be replayed as a training exercise and the tally says how many of your calls matched.
+
+![Network](images/05_network.png)
+
+**The network is drawn as known that morning.** Opening a case centres the board on the payee and its linked group: accounts that
+share a device, address or payout account, with links that did not exist yet left out, freezes made later not shown, and the money
+that moved between them in the previous 30 days drawn as arrows. Clicking an account opens its case file (money in and out over 7
+days, complaints, freezes, group size, every queue it appeared in) and its own links. The groups the page computes in the browser
+equal the SQL recursive CTE's on 2 Nov and 21 Dec (checked in the build).
+
+![Mule queue](images/05_mule_queue.png)
+
+**The mule queue shows what the model cannot.** Each Monday's 10 model picks sit next to the linked rule's leads that the model
+did not open. In the week of 2 Nov the rule's first lead, JP1030305, had 15 complaints about money it received and sat in a group of
+5 with 4 already frozen, but had received nothing in the previous 7 days, so the model scored it 0.001. Investigators did not freeze
+it; the answer key says it is a mule. This is the case for the recommendation on Saturday to keep a few weekly slots for the rule's
+leads. Freezes also arrive in batches (three November weeks produced none), so a weekly hit rate is a noisy way to judge the queue.
+
+**Design.** An investigation board in cool grey with red only for fraud and frozen accounts, Archivo and Archivo Narrow, d3-force
+for the network; no template from earlier weeks. It works at 390 px wide without sideways scroll
+([phone screenshot](images/05_dashboard_phone.png)).
+
 ## Method
 - **Data:** a seeded generator (`src/generate_data.py`) writes 8 raw extracts and an answer key. Synthetic data was a choice: real
   fraud labels cannot tell you what was never reported, so a real dataset could not show what a monitoring system misses.
@@ -215,6 +263,9 @@ candidates were built (see the plan), so this result is weaker evidence than the
   log-odds, logistic regression and gradient boosting ranked by expected fraud money, isolation forest), chosen on October by VDR@25
   with the plan's simplicity rule, a day-level bootstrap for the gain, and one test on 1 Nov to 6 Dec. Accounts: weekly snapshots from
   `sql/50_account_snapshot.sql` (as-of features, a 28-day freeze outcome), 10 accounts opened a week, three candidates.
+- **Dashboard:** `src/dashboard.py` applies the deployed scorecard and mule model to 1 Nov to 27 Dec (nothing refitted beyond what
+  notebook 04 did), builds the board's tables with `sql/60_dashboard.sql` (QUALIFY for each day's top 25, running totals with
+  window frames), ties them to the published results and writes one HTML file; `src/screenshot_dashboard.py` checks it in a browser.
 
 ## Limits
 - The data is synthetic. Findings about the method carry over; the rupee figures describe a fictional company.
@@ -225,14 +276,16 @@ candidates were built (see the plan), so this result is weaker evidence than the
 ## Run it
 ```bash
 pip install -r requirements.txt
-./run_all.sh        # about a minute
+./run_all.sh        # about a minute and a half; the browser check needs `playwright install chromium`
 ```
 
 ## Repository
 ```
-src/         generate_data.py, clean.py, features.py, models.py, build_notebooks.py, run_notebooks.py
-sql/         10_account_links, 20_payment_features, 30_link_components, 40_baselines, 50_account_snapshot
+src/         generate_data.py, clean.py, features.py, models.py, build_notebooks.py, run_notebooks.py, dashboard.py,
+             screenshot_dashboard.py
+sql/         10_account_links, 20_payment_features, 30_link_components, 40_baselines, 50_account_snapshot, 60_dashboard
 notebooks/   01_data_quality.ipynb, 02_eda.ipynb, 03_feature_mart.ipynb, 04_scoring.ipynb (executed)
+dashboard/   jamun_investigation_board.html (built), template.html, checks.json, browser_check.json, vendor/ (d3, fonts)
 docs/        data_dictionary.md, monitoring_plan.md
 data/clean/  dq_log.csv, validation.json (row-level parquet files are regenerated)
 data/mart/   daily_channel.csv, ledger_tie.csv, eda_signals.csv, feature_catalog.csv, baselines.csv,
