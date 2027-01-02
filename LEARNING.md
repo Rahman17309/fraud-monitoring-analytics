@@ -355,3 +355,71 @@ reports arrive, so it is not used to judge the method.
 A: The SQL tables become scheduled jobs on the warehouse, refreshed each morning; the scorecard and mule model run as a daily
 and weekly batch; the page reads from those tables instead of an embedded payload. The two check scripts become tests in the
 pipeline, and triage decisions get written back as labels, which also fixes part of the label bias.
+
+## Day 6 (Sat 2 Jan 2027): what it is worth in rupees, and the recommendations
+
+### What I did
+- Turned "fraud money reviewed" into "fraud money stopped". In SQL (`sql/70_impact.sql`) I followed every labelled-fraud payee
+  forward with a running total of what it sent on or withdrew, so each review can be valued by what is still in the account when it
+  happens.
+- Found that timing matters as much as ranking: 80% of the money is still there 2 hours after the payment, 35% by the time a
+  next-morning queue reads it. As tested on day 4, the scorecard is a morning queue, and at base assumptions it would stop slightly
+  less than the legacy team does today (Rs 98.3 against Rs 101.7 lakh a year).
+- Designed a two-tier queue from published numbers only: 20+ points reviewed live (9.1 a day), the rest of the 25 next morning. It
+  keeps 97.9% of fraud money reviewed and stops Rs 123.9 lakh a year more than the legacy queue at base (Rs 70.3 to 163.0 lakh across
+  the assumptions; Rs 77.6 to 177.7 lakh measured). Rejected the simpler live threshold with numbers: it overflowed on 14 of 36 days.
+- Sized the mule side: Monday freezes of confirmed hits are worth about Rs 20.6 lakh a year; 4 of 10 weekly slots for the linked
+  rule, chosen on October before reading November, cost no freezes and opened 5 more real mules (answer key).
+- Wrote the recommendations report with owners, the assumption table and what the figures do not claim. 16 tie-outs in `impact.py`.
+
+### Key concepts
+- **Reviewed is not stopped.** A detection metric (VDR@25) says what reaches an analyst; value depends on what can still be done
+  when it does. For push-payment scams that is the balance left in the payee, which decays within hours.
+- **The recovery curve.** Share of fraud money still recoverable as a function of review lag, built from a running sum of the
+  payee's outflows (a window frame per fraud payment). It turns a vague "act faster" into a number per hour of delay.
+- **Batch vs real-time is a design decision with a price.** "Each day's top 25" is only knowable after midnight. Translating a
+  daily ranking into a live rule needs care: a single threshold fills up in arrival order on busy days; a high live tier plus a
+  morning fill does not.
+- **Measured vs assumed vs answer key.** Keep them in separate columns. A bootstrap over days measures sampling noise; it says
+  nothing about an assumption like the hold recovery rate, which here moves the result more than the data do.
+- **Low / base / high move together.** Setting every assumption to its least favourable value gives a floor a sceptic can accept,
+  rather than a single optimistic number.
+- **Choose on one window, report on the next, even for operational settings.** The number of rule slots was fixed on October by a
+  stated rule before November was read, the same discipline as the model choice.
+- **Conservative defaults.** P2M fraud and money already passed to a second mule were counted as unrecoverable, and the headline
+  uses labelled fraud only; every simplification pushes the estimate down, and the report says which way each one points.
+
+### Interview Q&A
+
+**Q: Your model catches 97.9% of fraud money at 25 reviews a day. How much money does that save?**
+A: Not 97.9% of anything, because a review only saves money that can still be recovered. I measured how fast money leaves the
+payee: 80% is still there 2 hours after the payment, 35% the next morning. The daily top 25 can only be read the next morning, so
+as tested it would stop about Rs 98 lakh a year, slightly less than the legacy team reading alerts the same day. Worked as a two-tier
+queue it stops about Rs 226 lakh, Rs 124 lakh more than today at base assumptions, between Rs 70 and 163 lakh across them.
+
+**Q: Why not just set a live score threshold that gives 25 alerts a day?**
+A: I tried it: 10 points averages 21.8 a day on October, but on the test window it averaged 25.7, went over 25 on 14 of 36 days
+and reached 66. Worked in arrival order, the team reads only 72.3% of the fraud money, the same failure as the legacy engine. The
+two-tier version puts only the 20+ bands live, about 9 a day and never more than 25, and fills the rest by rank next morning.
+
+**Q: How did you make the rupee estimate defensible?**
+A: Three separations. Measured inputs (money reviewed, balance left at review) come from SQL with tie-outs to the published test
+results. Assumptions (review lag, hold recovery, analyst recognition, freeze speed) are named with low, base and high values that
+move together. A day-level bootstrap gives the measured interval at base. I also show which assumption matters most, the hold
+recovery rate, and ask for it to be measured in the first month.
+
+**Q: What is not in the number?**
+A: Costs: holding a payee's balance delays some genuine payments, and at 20+ points between a third and two fifths of live holds
+would be on genuine payments. Unreported fraud: the answer key shows the queue also holds most mule-to-mule money, not valued.
+And adaptation: fraudsters will move money faster once holds start, so the recovery curve needs re-measuring each quarter.
+
+**Q: How did you decide how many mule-queue slots to give the rule?**
+A: With a rule fixed before looking at the test month: the largest number of the 10 weekly slots whose October hit rate stays
+within 1 per 10 of the pure model, the same tolerance as the plan's simplicity rule. That gave 4. On November it cost nothing in
+freezes (3.4 per 10 either way), and the answer key shows 26 real mules opened instead of 21. It also feeds the model labels it
+would never generate itself, which is the fix for its label bias.
+
+**Q: How would you present this to a Head of Risk?**
+A: One paragraph first: the model finds the fraud, timing decides whether the money comes back, and the two-tier queue is worth
+about Rs 1.2 cr a year with no new model. Then the lever table with ranges, then four actions with owners, and a section on what
+the number does not claim. Charts state the finding in the title.
