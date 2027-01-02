@@ -10,7 +10,7 @@ constraint: rules, anomaly detection and a network of linked accounts, judged by
 > chosen on October and tested once on November, and a weekly mule queue), the investigation board, and today the rupee impact and
 > the [recommendations report](reports/recommendations.md). Next: fresh-clone check and the final write-up.
 
-**[Open the investigation board](https://rahman17309.github.io/work/fraud-board-dashboard.html)** (live), or [`dashboard/jamun_investigation_board.html`](dashboard/jamun_investigation_board.html), one self-contained file.
+**[Read the case study](https://rahman17309.github.io/work/fraud-monitoring-analytics.html)** · **[Open the investigation board](https://rahman17309.github.io/work/fraud-board-dashboard.html)** (live), or [`dashboard/jamun_investigation_board.html`](dashboard/jamun_investigation_board.html), one self-contained file.
 
 ## The business questions
 1. **Fraud operations:** which 25 payments should the analysts review each day to stop the most fraud money?
