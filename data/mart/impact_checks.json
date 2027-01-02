@@ -1,0 +1,138 @@
+{
+ "summary": {
+  "threshold_points": 10,
+  "threshold_per_day_october": 21.77,
+  "threshold_per_day_test_mean": 25.72,
+  "threshold_days_over_25_test": 14,
+  "threshold_max_day_test": 66,
+  "vdr": {
+   "legacy_as_operated": 0.4527,
+   "legacy_cleaned": 0.6364,
+   "scorecard_morning": 0.9795,
+   "scorecard_threshold": 0.7226,
+   "scorecard_two_tier": 0.9795
+  },
+  "caught_lakh": {
+   "legacy_as_operated": 17.92,
+   "legacy_cleaned": 25.19,
+   "scorecard_morning": 38.77,
+   "scorecard_threshold": 28.6,
+   "scorecard_two_tier": 38.77
+  },
+  "fraud_money_lakh": 39.58,
+  "morning_median_lag_h": 18.9,
+  "morning_recoverable_share": 0.3475,
+  "p2m_share_of_fraud_money": 0.0914,
+  "mule_hits_cashout_after_day1_lakh": 2.48,
+  "mule_hits": 17,
+  "rule_slots_chosen": 4,
+  "two_tier_live_per_day_test": 9.11,
+  "two_tier_live_max_day_test": 25
+ },
+ "assumptions": {
+  "review_lag_h": [
+   4,
+   2,
+   1
+  ],
+  "hold_recovers": [
+   0.6,
+   0.8,
+   0.95
+  ],
+  "analyst_confirms": [
+   0.9,
+   0.9,
+   0.9
+  ],
+  "monday_freeze_stops": [
+   0.5,
+   0.8,
+   1.0
+  ]
+ },
+ "checks": [
+  {
+   "check": "deployed scorecard = published points with notebook 04's one refit change",
+   "passed": true,
+   "detail": "{'wrong_pin': (13, 14)}"
+  },
+  {
+   "check": "threshold chosen on October volumes averages at most 25 alerts a day",
+   "passed": true,
+   "detail": "cut 10 points, 21.8 a day in October (29.0 at 9)"
+  },
+  {
+   "check": "two-tier queue reviews exactly 25 a day",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "check": "November model queue (r = 0) re-creates mule_queue_scores.csv",
+   "passed": true,
+   "detail": "50 opened, 17 frozen"
+  },
+  {
+   "check": "October model queue (r = 0) re-creates mule_queue_scores.csv",
+   "passed": true,
+   "detail": "18 frozen"
+  },
+  {
+   "check": "SQL VDR@25 for scorecard_morning = published test result",
+   "passed": true,
+   "detail": "0.9795 vs 0.9795"
+  },
+  {
+   "check": "SQL VDR@25 for legacy_as_operated = published test result",
+   "passed": true,
+   "detail": "0.4527 vs 0.4527"
+  },
+  {
+   "check": "SQL VDR@25 for legacy_cleaned = published test result",
+   "passed": true,
+   "detail": "0.6364 vs 0.6364"
+  },
+  {
+   "check": "running total on the last day = whole-window VDR",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "check": "recovery share never rises with a longer lag",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "check": "money reviewed in the recovery curve = money caught",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "check": "recovery at 2 h: Python = SQL (threshold queue)",
+   "passed": true,
+   "detail": "Rs 2,281,051"
+  },
+  {
+   "check": "two-tier queue still catches at least the cleaned legacy queue's money",
+   "passed": true,
+   "detail": "0.9795 vs 0.6364"
+  },
+  {
+   "check": "rule slots chosen on October only",
+   "passed": true,
+   "detail": "r = 4: October frozen per 10 3.5 vs 4.5 at r = 0"
+  },
+  {
+   "check": "every lever's base case lies between its low and high",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "check": "every measured interval contains its base case",
+   "passed": true,
+   "detail": ""
+  }
+ ],
+ "passed": 16,
+ "total": 16
+}

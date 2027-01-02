@@ -1318,7 +1318,164 @@ fig.savefig(IMG / "04_mule_queue.png"); plt.show()"""),
   they missed (9 of its 25 real mules in November, against 4 of 21 for the model)."""),
 ]
 
-NOTEBOOKS = {"01_data_quality": NB01, "02_eda": NB02, "03_feature_mart": NB03, "04_scoring": NB04}
+NB05 = [
+    ("md", """\
+# 05 · Impact: what the new monitoring is worth in rupees, and what it is not
+
+**Question for leadership:** day 4 showed that the scorecard's 25 reviews a day hold 97.9% of the test window's labelled fraud
+money against 45.3% for the legacy queue as operated. What is that worth? Money an analyst *reviews* is not money *stopped*: a scam
+payment is stopped only if it is still in the payee's account when someone places a hold, and mules move money out within hours.
+
+Nothing is re-chosen here. `src/impact.py` uses the deployed scorecard and mule model from notebook 04, re-creates the published
+test results before it computes anything (16 tie-outs), and keeps three kinds of number apart:
+
+| Kind | Example | Where it comes from |
+|---|---|---|
+| measured | money each queue reviews; money still in the payee *h* hours after the payment | the clean tables, `sql/70_impact.sql` |
+| assumed | how soon a live review happens; how often a hold returns the money | `ASSUMPTIONS` in `src/impact.py`, each with low / base / high |
+| answer key | real mules investigators never froze | the generator; reported, never used to choose |
+
+Test window: payments 1 Nov to 6 Dec (36 days), labels as of 28 Dec; annualised by 365 / 36 (payments) and 52 / 5 (mule weeks)."""),
+    ("code", SETUP + """\
+import sys
+sys.path.insert(0, str(ROOT / "src"))
+import impact as I
+out = I.run()
+n_ok, n = I.save(out)
+S = out["summary"]
+print(f"\\n{n_ok}/{n} checks passed")
+print("assumptions (low, base, high):")
+for k, v in I.ASSUMPTIONS.items():
+    print(f"  {k:22s} {v}")"""),
+    ("md", """\
+## 1. Reviewed is not stopped: how fast the money leaves
+
+For every labelled-fraud P2P payment in the test window, `sql/70_impact.sql` follows the payee account forward and keeps a running
+total of what it sends on or withdraws. The money still there at a given lag is what a hold could freeze. P2M fraud (money paid to
+a merchant) is counted as not recoverable."""),
+    ("code", """\
+curve = out["curve"]
+print(curve.round(3).to_string())
+print(f"\\nP2M share of labelled fraud money (counted as not recoverable): {S['p2m_share_of_fraud_money']:.1%}")
+print(f"morning queue: median wait from payment to the 10:00 review {S['morning_median_lag_h']} h, money still in the payee {S['morning_recoverable_share']:.1%}")"""),
+    ("code", """\
+c = curve["scorecard_morning"]          # the payments the scorecard's 25 a day would review
+fig, ax = plt.subplots(figsize=(10, 4.2))
+ax.plot(c.index, c.values, color=RED, lw=2.4, marker="o", ms=4)
+for h, lab in [(2, "live review at 2 h"), (S["morning_median_lag_h"], "morning queue (median wait)")]:
+    v = np.interp(h, c.index, c.values)
+    ax.scatter([h], [v], color=INK, zorder=5, s=30)
+    ax.annotate(f"{lab}: {v:.0%} still there", xy=(h, v), xytext=(h + 2.5, v + 0.09), fontsize=9, color=INK,
+                arrowprops=dict(arrowstyle="-", color=INK, lw=0.8))
+ax.set_xlim(0, 49); ax.set_ylim(0, 1.05); ax.set_xticks([0, 2, 4, 6, 8, 12, 18, 24, 36, 48])
+ax.yaxis.set_major_formatter(plt.FuncFormatter(lambda v, _: f"{v:.0%}"))
+ax.set_xlabel("hours between the payment and the review"); ax.set_ylabel("share still in the payee account")
+ax.set_title(f"Half the fraud money has left the payee within about 8 hours; a next-morning review finds {S['morning_recoverable_share']:.0%}")
+fig.savefig(IMG / "06_recovery_curve.png"); plt.show()"""),
+    ("md", """\
+## 2. Which queue, worked when
+
+Day 4's queue is *each day's top 25*, which can only be known after midnight, so as tested it is a morning queue. Two real-time
+versions are compared with it, all at 25 reviews a day:
+
+* **threshold:** payments at or above a points cut set on October volumes (no labels), worked in arrival order;
+* **two-tier:** payments at **20 points or more** (the bands where October's fraud rate was 59.1% and 68.3%) are reviewed as they
+  arrive; the slots left are filled next morning with the day's highest-ranked remaining payments.
+
+"Stopped" below uses the base assumptions: a live review 2 hours after the payment, the analyst recognises 90%, and a hold returns
+80% of what is still there."""),
+    ("code", """\
+print(f"threshold queue: cut {S['threshold_points']} points ({S['threshold_per_day_october']} a day in October); test: {S['threshold_per_day_test_mean']} a day, "
+      f"over 25 on {S['threshold_days_over_25_test']} of 36 days, up to {S['threshold_max_day_test']}")
+print(f"two-tier queue: {S['two_tier_live_per_day_test']} live reviews a day on average (max {S['two_tier_live_max_day_test']}), the rest next morning\\n")
+qs = out["queues"].loc[["legacy_as_operated", "legacy_cleaned", "scorecard_threshold", "scorecard_morning", "scorecard_two_tier"]]
+print(qs.round(3).to_string())"""),
+    ("code", """\
+lab = {"legacy_as_operated": "legacy, as operated", "legacy_cleaned": "legacy, cleaned", "scorecard_threshold": "scorecard, threshold (live)",
+       "scorecard_morning": "scorecard, morning queue", "scorecard_two_tier": "scorecard, two-tier"}
+fig, ax = plt.subplots(figsize=(10, 3.9))
+y = np.arange(len(qs))
+ax.barh(y, qs["reviewed_fraud_lakh"], color=GREY, height=0.62)
+ax.barh(y, qs["still_in_payee_at_review_lakh"], color=[RED if q == "scorecard_two_tier" else SLATE for q in qs.index], height=0.62)
+for i, (a, b) in enumerate(zip(qs["reviewed_fraud_lakh"], qs["still_in_payee_at_review_lakh"])):
+    ax.text(a + 0.4, i, f"reviewed Rs {a:.1f} lakh, Rs {b:.1f} lakh still in the payee", va="center", fontsize=8.5)
+ax.set_yticks(y, [lab[q] for q in qs.index]); ax.invert_yaxis(); ax.set_xlim(0, 62)
+ax.grid(axis="y", visible=False); ax.grid(axis="x", color="#e7e9ec")
+ax.set_xlabel(f"labelled fraud money, test window (Rs lakh; Rs {S['fraud_money_lakh']:.1f} lakh in all)")
+ax.set_title("The morning queue reviews the most fraud money but reaches it too late; two tiers keep both")
+fig.savefig(IMG / "06_queues.png"); plt.show()"""),
+    ("md", """\
+## 3. The levers in rupees
+
+Each lever is the difference between two ways of working, a year, in Rs lakh. *Low / base / high* move the assumptions together
+(least to most favourable to the change). The *measured* interval holds the assumptions at base and resamples the 36 test days
+1,000 times, so it shows how much of the range is the data and how much is the assumptions. L3 is counted over 5 November weeks
+only, too few to resample."""),
+    ("code", """\
+lev = out["levers"]
+print(lev.to_string(index=False))
+sl = out["slots"]
+R = S["rule_slots_chosen"]
+print(f"\\nmule queue: the model's {S['mule_hits']} confirmed hits in November withdrew Rs {S['mule_hits_cashout_after_day1_lakh']} lakh after the day they were flagged, before investigators froze them")"""),
+    ("code", """\
+names = {"L1": "Two-tier scorecard queue\\ninstead of the legacy queue", "L2": "Two-tier instead of a\\nmorning-only scorecard queue",
+         "L3": "Freeze the mule model's hits\\non the Monday they are flagged"}
+fig, ax = plt.subplots(figsize=(10, 3.6))
+for i, r in enumerate(lev.itertuples()):
+    ax.plot([r.low_lakh_per_year, r.high_lakh_per_year], [i, i], color=GREY, lw=10, solid_capstyle="butt")
+    if not np.isnan(r.measured_lo_lakh_per_year):
+        ax.plot([r.measured_lo_lakh_per_year, r.measured_hi_lakh_per_year], [i + 0.22, i + 0.22], color=SLATE, lw=1.6)
+    ax.scatter([r.base_lakh_per_year], [i], color=RED, zorder=5, s=46)
+    ax.text(r.high_lakh_per_year + 3, i, f"Rs {r.base_lakh_per_year:.1f} lakh  ({r.low_lakh_per_year:.1f} to {r.high_lakh_per_year:.1f})", va="center", fontsize=9)
+ax.set_yticks(range(len(lev)), [names[l] for l in lev["lever"]], fontsize=9); ax.invert_yaxis()
+ax.set_xlim(0, lev["high_lakh_per_year"].max() * 1.45); ax.grid(axis="y", visible=False); ax.grid(axis="x", color="#e7e9ec")
+ax.set_xlabel("fraud money stopped a year, Rs lakh")
+ax.text(1, -0.24, "red: base   grey bar: low to high assumptions   blue line: measured interval (days resampled, base assumptions)",
+        transform=ax.transAxes, ha="right", fontsize=8, color=MUTED)
+ax.set_title("The money is in reviewing the riskiest payments while they are still in the payee")
+fig.savefig(IMG / "06_levers.png"); plt.show()"""),
+    ("md", """\
+## 4. Slots for the linked rule in the weekly mule queue
+
+Day 4 found that the mule model, trained on freezes, mostly finds the mules investigators would have frozen anyway, while the linked
+rule also finds mules they miss. `impact.py` fixed the rule for reserving slots before reading November: the largest number of the
+10 weekly slots *r* for the rule's leads whose October hit rate (frozen per 10 opened) stays within 1 of the pure model queue, the same
+tolerance as the monitoring plan's simplicity rule. Answer-key columns are reported, not used to choose."""),
+    ("code", """\
+print(sl.to_string(index=False))
+t = sl[sl["window"] == "test"].set_index("rule_slots")
+print(f"\\nchosen on October: r = {R}. November, r = {R} vs r = 0: frozen per 10 {t.loc[R, 'frozen_per_10']} vs {t.loc[0, 'frozen_per_10']}; "
+      f"real mules opened (answer key) {t.loc[R, 'answer_key_mules']} vs {t.loc[0, 'answer_key_mules']}; "
+      f"real mules not frozen within 28 days {t.loc[R, 'answer_key_mules_not_frozen']} vs {t.loc[0, 'answer_key_mules_not_frozen']}")"""),
+    ("code", """\
+fig, (a1, a2) = plt.subplots(1, 2, figsize=(11, 3.8))
+for w, c, ls in [("validation", GREY, "--"), ("test", RED, "-")]:
+    d = sl[sl["window"] == w]
+    a1.plot(d["rule_slots"], d["frozen_per_10"], color=c, ls=ls, marker="o", lw=2)
+    a2.plot(d["rule_slots"], d["answer_key_mules"], color=c, ls=ls, marker="o", lw=2)
+    a1.text(5.15, d["frozen_per_10"].iloc[-1] + (-0.22 if w == "validation" else 0.18), "October" if w == "validation" else "November", color=c, va="center", fontsize=8.5)
+    a2.text(5.15, d["answer_key_mules"].iloc[-1], "October (4 weeks)" if w == "validation" else "November (5 weeks)", color=c, va="center", fontsize=8.5)
+for a in (a1, a2):
+    a.axvline(R, color=INK, lw=0.8, ls=":"); a.set_xticks(range(6)); a.set_xlim(-0.2, 6.6); a.set_xlabel("of 10 weekly slots given to the linked rule")
+a1.set_ylim(0, 5.5); a1.set_ylabel("frozen as mules within 28 days, per 10 opened"); a1.set_title(f"What investigators would see: r = {R} chosen on October")
+a2.set_ylim(0, 30); a2.set_ylabel("real mules opened (answer key)"); a2.set_title("What is really there (answer key)")
+plt.tight_layout(); fig.savefig(IMG / "06_mule_slots.png"); plt.show()"""),
+    ("md", """\
+## 5. What day 6 hands to the recommendations
+
+* **Reviewed is not stopped.** Of the labelled fraud money the scorecard's 25 reviews hold, 80% is still in the payee account 2 hours
+  after the payment and 35% by the next morning's review. Timing is worth as much as ranking.
+* **Two tiers.** Reviewing payments at 20 points or more as they arrive (about 9 a day) and filling the rest of the 25 next morning keeps
+  the morning queue's 97.9% of fraud money reviewed and reaches it while 80% is still recoverable. A plain live threshold fills the
+  queue with 10-point payments on busy days and reviews only 72.3%.
+* **Rupees (base, a year):** Rs 123.9 lakh more stopped than the legacy queue as operated, of which the timing alone (two-tier against
+  a morning-only queue) is Rs 127.2 lakh; freezing the mule model's confirmed hits on the Monday, Rs 20.6 lakh. The assumption ranges
+  are wider than the measured ones, so the first thing to measure live is the hold recovery rate.
+* **Mule slots:** 4 of 10 weekly slots for the linked rule cost nothing in freezes on November (3.4 per 10 either way) and open 26
+  real mules instead of 21 (answer key), 9 of them never frozen by investigators within 28 days."""),
+]
+
+NOTEBOOKS = {"01_data_quality": NB01, "02_eda": NB02, "03_feature_mart": NB03, "04_scoring": NB04, "05_impact": NB05}
 
 
 def build(cells):

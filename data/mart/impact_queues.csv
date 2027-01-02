@@ -1,0 +1,6 @@
+queue,vdr_at_25,reviewed_fraud_lakh,still_in_payee_at_review_lakh,reviewed_live_share,recoverable_share,stopped_base_lakh_per_year
+scorecard_morning,0.9795,38.7652,13.4718,0.0,0.3475,98.3445
+scorecard_two_tier,0.9795,38.7652,30.8976,0.3644,0.797,225.5528
+scorecard_threshold,0.7226,28.599,22.8105,1.0,0.7976,166.5167
+legacy_as_operated,0.4527,17.9156,13.9289,1.0,0.7775,101.6807
+legacy_cleaned,0.6364,25.1881,20.8645,1.0,0.8283,152.311

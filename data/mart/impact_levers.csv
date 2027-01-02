@@ -1,0 +1,4 @@
+lever,new,old,kind,low_lakh_per_year,base_lakh_per_year,high_lakh_per_year,measured_lo_lakh_per_year,measured_hi_lakh_per_year
+L1,scorecard_two_tier,legacy_as_operated,measured x assumed,70.27,123.87,163.03,77.64,177.67
+L2,scorecard_two_tier,scorecard_morning,measured x assumed,63.37,127.21,178.7,88.13,168.65
+L3,freeze model hits on Monday,freeze when investigators got to them,measured x assumed,12.87,20.59,25.74,,
