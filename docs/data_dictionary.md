@@ -118,3 +118,21 @@ in DuckDB while the page is built, and the page carries them as compact arrays.
 | `board_links` | account pair | `valid_from` (when the link became known) and the link types; the page draws a link only if it was known before the chosen day |
 | `board_events` | payment | from 2 Oct: P2P received (`in`), P2P sent (`out`) and bank withdrawals (`wd`) for every board account, for the case file and money arrows |
 | `board_complaints` | report | complaints about money an account received, with when the report arrived and its outcome |
+
+## Impact outputs (day 6, `src/impact.py` and `sql/70_impact.sql`, written by `notebooks/05_impact.ipynb`)
+In-memory SQL tables (test window, labels as of 28 Dec): `impact_pay` (labelled-fraud payments), `queue_caught` (per day and queue:
+fraud money, money the queue reviewed, running VDR), `payee_outflow` (every P2P sent or bank withdrawal by a fraud payment's payee in
+the 48 hours after it, with the running total gone), `recovery_curve` (per queue and lag, money still in the payee), `mule_cashout`
+(per opened account: bank withdrawals from the day after its Monday until its freeze, or 28 days).
+
+| File | Grain | Columns |
+|---|---|---|
+| `impact_queues.csv` | queue | `vdr_at_25`, `reviewed_fraud_lakh`, `still_in_payee_at_review_lakh` (base review timing), `reviewed_live_share`, `recoverable_share`, `stopped_base_lakh_per_year` |
+| `impact_recovery_curve.csv` | review lag (hours) | share of each queue's reviewed fraud money still in the payee account at that lag (P2M counted as 0) |
+| `impact_levers.csv` | lever | the two ways of working compared, `kind`, low / base / high Rs lakh a year, and the day-bootstrap interval at base (L1, L2) |
+| `impact_mule_slots.csv` | window x slots for the rule | accounts opened, frozen within 28 days and per 10; answer key: real mules opened, those not frozen, and their cash-outs |
+| `impact_checks.json` | | summary figures, the assumptions, and the 16 tie-out checks |
+
+Queues: `legacy_as_operated`, `legacy_cleaned` (as in `sql/40_baselines.sql`), `scorecard_morning` (each day's top 25, read at
+10:00 the next day), `scorecard_threshold` (10 points or more in arrival order, first 25), `scorecard_two_tier` (20 points or more
+live, the rest of the 25 filled next morning). Assumptions are the `ASSUMPTIONS` dictionary at the top of `src/impact.py`.

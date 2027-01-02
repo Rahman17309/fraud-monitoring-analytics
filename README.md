@@ -5,10 +5,10 @@ and the money leaves through mule accounts that cash out within hours. Its five-
 analysts can read, so whether an alert is reviewed depends on what time it fired. This project rebuilds monitoring around that
 constraint: rules, anomaly detection and a network of linked accounts, judged by how much fraud money 25 reviews a day can catch.
 
-> **Status: in progress, day 5 of 7 (28 Dec 2026 to 3 Jan 2027).** Done: data, cleaning, validation, the monitoring design,
+> **Status: in progress, day 6 of 7 (28 Dec 2026 to 3 Jan 2027).** Done: data, cleaning, validation, the monitoring design,
 > exploratory analysis, a point-in-time feature mart with a leakage test, the legacy baselines, the two scores (a payment scorecard
-> chosen on October and tested once on November, and a weekly mule queue), and today the investigation board. Next: rupee impact
-> sizing, recommendations and the case study.
+> chosen on October and tested once on November, and a weekly mule queue), the investigation board, and today the rupee impact and
+> the [recommendations report](reports/recommendations.md). Next: fresh-clone check and the final write-up.
 
 **[Open the investigation board](https://rahman17309.github.io/work/fraud-board-dashboard.html)** (live), or [`dashboard/jamun_investigation_board.html`](dashboard/jamun_investigation_board.html), one self-contained file.
 
@@ -245,6 +245,55 @@ leads. Freezes also arrive in batches (three November weeks produced none), so a
 for the network; no template from earlier weeks. It works at 390 px wide without sideways scroll
 ([phone screenshot](images/05_dashboard_phone.png)).
 
+## What it is worth: rupee impact (day 6)
+
+All figures from [`notebooks/05_impact.ipynb`](notebooks/05_impact.ipynb); the method is in [`src/impact.py`](src/impact.py) and
+[`sql/70_impact.sql`](sql/70_impact.sql), and the actions are in the [recommendations report](reports/recommendations.md). Nothing is
+re-chosen: the deployed scorecard and mule model are notebook 04's, and 16 tie-out checks re-create the published test results
+before anything is valued ([`data/mart/impact_checks.json`](data/mart/impact_checks.json)). Test window (1 Nov to 6 Dec, 36 days),
+annualised; measured numbers, named assumptions (low / base / high) and answer-key numbers are kept apart.
+
+| Result | Number |
+|---|---|
+| Labelled fraud money still in the payee account 2 h / 8 h / next morning after the payment | **80%** / 48% / **35%** (morning review a median 18.9 h after the payment) |
+| Stopped a year at base, scorecard as a morning queue vs the legacy queue as operated (same-day review) | Rs 98.3 lakh vs **Rs 101.7 lakh**: the better ranking alone, read next morning, stops slightly less |
+| Two-tier queue: 20+ points reviewed as they arrive (9.1 a day), the rest of the 25 next morning | the same **97.9%** of fraud money reviewed, 79.7% of it still in the payee at review; **Rs 225.6 lakh a year** stopped |
+| A single live threshold instead (10 points, 21.8 a day in October) | over 25 on 14 of 36 test days (up to 66), only 72.3% of fraud money reviewed |
+| **Lever 1:** two-tier instead of the legacy queue, a year | **Rs 123.9 lakh** (assumptions Rs 70.3 to 163.0; measured Rs 77.6 to 177.7) |
+| Lever 2: two-tier instead of a morning-only scorecard queue (the value of timing), a year | Rs 127.2 lakh (63.4 to 178.7) |
+| Lever 3: freeze the mule model's confirmed hits on the Monday they are flagged, a year | Rs 20.6 lakh (12.9 to 25.7), from Rs 2.48 lakh withdrawn by 17 hits in November |
+| Mule slots for the linked rule, chosen on October (within 1 per 10 of the pure model) | **4 of 10**; November: 3.4 frozen per 10 either way, 26 real mules opened instead of 21, 9 never frozen (answer key) |
+
+![Recovery curve](images/06_recovery_curve.png)
+
+**Reviewed is not stopped.** A scam is only reversible while the money sits in the payee account. `sql/70_impact.sql` follows every
+labelled-fraud P2P payee forward with a running total of what it sends on or withdraws: half has gone within about 8 hours, then the
+curve flattens around a third. Day 4's queue (each day's top 25) can only be known after midnight, so as tested it is read the next
+morning, by which time two thirds of the money has left.
+
+![Queues](images/06_queues.png)
+
+**Timing is worth as much as ranking.** Read next morning, the scorecard reviews more than twice the legacy queue's fraud money yet
+reaches less of it in time. The two-tier design fixes that without a new model: payments at 20 points or more (the October bands with
+59.1% and 68.3% labelled fraud) are reviewed live and the payee's balance held, about 9 a day; the remaining slots are filled next
+morning. A plain live threshold is worse, because on busy days the queue fills with 10-point payments in arrival order, the legacy
+engine's problem again.
+
+![Levers](images/06_levers.png)
+
+**The assumptions are wider than the data.** At base assumptions (live review 2 hours after the payment, 90% of reviewed fraud
+recognised, a hold returning 80% of what is still there) the two-tier queue stops Rs 123.9 lakh a year more than the legacy queue.
+Resampling the 36 days gives Rs 77.6 to 177.7 lakh; moving the assumptions gives Rs 70.3 to 163.0 lakh. The hold recovery rate has
+never been measured, so the report asks for it in the first month. P2M fraud (9.1% of the money) and money already passed to a
+second mule are counted as unrecoverable, and no cost of holding genuine payments is netted off.
+
+![Mule slots](images/06_mule_slots.png)
+
+**Slots for the rule, chosen before November was read.** Reserving 4 of the 10 weekly slots for the linked rule's leads kept October
+within the plan's tolerance (3.5 against 4.5 frozen per 10). On November it cost nothing in freezes (3.4 per 10 either way) and, in
+the answer key, opened 26 real mules instead of 21. Confirmed rule leads also become training labels the model would never produce
+on its own.
+
 ## Method
 - **Data:** a seeded generator (`src/generate_data.py`) writes 8 raw extracts and an answer key. Synthetic data was a choice: real
   fraud labels cannot tell you what was never reported, so a real dataset could not show what a monitoring system misses.
@@ -266,6 +315,10 @@ for the network; no template from earlier weeks. It works at 390 px wide without
 - **Dashboard:** `src/dashboard.py` applies the deployed scorecard and mule model to 1 Nov to 27 Dec (nothing refitted beyond what
   notebook 04 did), builds the board's tables with `sql/60_dashboard.sql` (QUALIFY for each day's top 25, running totals with
   window frames), ties them to the published results and writes one HTML file; `src/screenshot_dashboard.py` checks it in a browser.
+- **Impact:** `src/impact.py`, run by `notebooks/05_impact.ipynb`. Queues are compared at 25 reviews a day on the test window;
+  `sql/70_impact.sql` measures the money still in each payee at review time (running totals over the payee's outflows) and mule
+  cash-outs after the Monday; rupees combine those measurements with named low / base / high assumptions, and a day-level bootstrap
+  (1,000 draws) gives a measured interval at base. 16 tie-outs stop the build.
 
 ## Limits
 - The data is synthetic. Findings about the method carry over; the rupee figures describe a fictional company.
@@ -282,14 +335,16 @@ pip install -r requirements.txt
 ## Repository
 ```
 src/         generate_data.py, clean.py, features.py, models.py, build_notebooks.py, run_notebooks.py, dashboard.py,
-             screenshot_dashboard.py
-sql/         10_account_links, 20_payment_features, 30_link_components, 40_baselines, 50_account_snapshot, 60_dashboard
-notebooks/   01_data_quality.ipynb, 02_eda.ipynb, 03_feature_mart.ipynb, 04_scoring.ipynb (executed)
+             screenshot_dashboard.py, impact.py
+sql/         10_account_links, 20_payment_features, 30_link_components, 40_baselines, 50_account_snapshot, 60_dashboard, 70_impact
+notebooks/   01_data_quality.ipynb, 02_eda.ipynb, 03_feature_mart.ipynb, 04_scoring.ipynb, 05_impact.ipynb (executed)
 dashboard/   jamun_investigation_board.html (built), template.html, checks.json, browser_check.json, vendor/ (d3, fonts)
 docs/        data_dictionary.md, monitoring_plan.md
+reports/     recommendations.md (day 6: five actions with their rupee value)
 data/clean/  dq_log.csv, validation.json (row-level parquet files are regenerated)
 data/mart/   daily_channel.csv, ledger_tie.csv, eda_signals.csv, feature_catalog.csv, baselines.csv,
-             scorecard_points.csv, validation_capacity_curve.csv, payment_method_scores.csv, test_weekly.csv, mule_queue_scores.csv
+             scorecard_points.csv, validation_capacity_curve.csv, payment_method_scores.csv, test_weekly.csv, mule_queue_scores.csv,
+             impact_levers.csv, impact_queues.csv, impact_recovery_curve.csv, impact_mule_slots.csv, impact_checks.json
              (payment_features.parquet and account_pairs.parquet are regenerated)
 images/      charts
 LEARNING.md  what I did each day, concepts, interview Q&A
